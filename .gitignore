@@ -1,0 +1,10 @@
+node_modules/
+.npm-cache/
+.env
+.env.*
+*.local.yml
+.dsh/
+.dsh-smoke/
+logs/
+*.gcode
+*.gcode.3mf

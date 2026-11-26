@@ -1,0 +1,19 @@
+# 首次安装后写到 QQ profile 的 cordis.patch.yml，扫码后由腾讯插件更新。
+- id: im-qqbot
+  config:
+    appId: __FROM_ENV__
+    appSecret: __FROM_ENV__
+    cwd: !!js process.env.BAMBU_DEMO_QQ_WORKSPACE
+    access:
+      c2cMode: allowlist
+      groupMode: disabled
+    media:
+      enabled: false
+    sendFile:
+      restrictPaths: true
+      sendPresentedFiles: false
+    directPrompt: >-
+      查询设备时调用 mcp__bambu__counterpart_print_progress。
+      回复工具返回的打印状态、数据时间，以及存在的任务名称、进度和剩余时间。
+      如果状态为 offline，说明未收到打印机状态，无需推测原因或填补缺失数据。
+      如果用户要求开始、暂停或取消打印，请引导至朋友电脑上的现场验证流程。

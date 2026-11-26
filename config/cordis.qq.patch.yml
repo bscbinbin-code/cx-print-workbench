@@ -1,0 +1,43 @@
+# QQ 绑定由 profile 自己保存。这个补丁只配置 Harness 工具和打印机查询。
+- id: tool-pwsh
+  disabled: true
+- id: tool-bash
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-fs-search
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+
+- insert:
+    - id: mcp-bambu-demo-readonly
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: bambu
+        transport: stdio
+        command: !!js process.env.BAMBU_DEMO_NODE
+        args:
+          - !!js process.env.BAMBU_DEMO_BRIDGE
+        cwd: !!js process.env.BAMBU_DEMO_ROOT
+        env:
+          PRINTER_HOST: !!js process.env.PRINTER_HOST ?? ''
+          BAMBU_MODEL: !!js process.env.BAMBU_MODEL ?? ''
+          BAMBU_SERIAL: !!js process.env.BAMBU_SERIAL ?? ''
+          BAMBU_TOKEN: !!js process.env.BAMBU_TOKEN ?? ''
