@@ -4,7 +4,7 @@
 | --- | --- |
 | 判断当前 Demo 做到哪一步 | [项目上下文](PROJECT_CONTEXT.md) · [README](README.md) |
 | 确认产品边界和首版验收 | [产品目标与验收](docs/goals.md) |
-| 启动默认版及准备实机验证 | [基础版启动与实机验收](docs/quickstart.md) |
+| 按验证版方式启动，并准备实机观察 | [验证版启动与实机观察](docs/quickstart.md) |
 | 定制模型库、侧栏和选机弹窗 | [前端产品规格与参考图](docs/features.md) |
 | 核对后端职责、候选接口和取舍 | [架构](docs/architecture.md) · [技术决策](docs/decisions.md) |
 | 搭建 Bambuddy 与切片服务 | [开发手册](docs/development.md) · [现场版本基线](docs/pinned-bambuddy.md) · [Bambuddy 扩展原则](docs/adapt-bambuddy.md) |
