@@ -1,9 +1,24 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createBambuddy } from './bambuddy.mjs';
 
-const CONNECT_MESSAGE = '已交给 Bambu Connect。请在官方软件中选择打印盘、打印机并点击发送。尚未确认开印。';
+const CONNECT_MESSAGE = 'Windows 已发出导入请求，尚未确认开印。请在 Connect 确认是否弹出本次文件，再核对打印机和盘号。如果没有弹窗，可下载切片后在 Connect 手动打开。';
+const execFileAsync = promisify(execFile);
+const CONNECT_HANDLER = 'HKEY_CLASSES_ROOT\\bambu-connect\\shell\\open\\command';
+
+export async function checkConnectReadiness() {
+  if (process.platform !== 'win32') {
+    return { ready: false, message: '此送印入口需要在 Windows 上使用 Bambu Connect。' };
+  }
+  try {
+    await execFileAsync('reg.exe', ['query', CONNECT_HANDLER, '/ve'], { windowsHide: true, timeout: 3000 });
+    return { ready: true, message: 'Connect 导入入口已注册。实体打印机的实时状态由 Connect 显示。' };
+  } catch {
+    return { ready: false, message: '未检测到可用的 Bambu Connect 导入入口。请安装或打开 Bambu Connect，刷新页面后再提交。' };
+  }
+}
 
 export function selectedChannel(env = process.env) {
   const raw = env.CXPRINT_CHANNEL ?? env.DDY_SEND_CHANNEL;
@@ -55,7 +70,7 @@ export async function sendSlicedFile({
     return {
       ok: true,
       status: 'handed_to_connect',
-      label: '已交给 Bambu Connect',
+      label: '已请求 Bambu Connect 导入',
       opened: true,
       link: url,
       message: CONNECT_MESSAGE,

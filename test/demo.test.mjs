@@ -269,6 +269,7 @@ test('default server stores original 3MF bytes without a demo device', async t =
   }), 201);
   const binding = `${modelRoute}/mappings/${printer.id}`;
   expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 200);
+  assert.equal((await dashboard(first.base)).printers.find(({ id }) => id === printer.id)?.state, 'unknown');
   expectStatus(await request(first.base, `/api/printers/${printer.id}`, 'PATCH', {
     name: '验收机', model: 'A1',
   }), 200);

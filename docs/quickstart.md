@@ -17,11 +17,14 @@
 node --env-file-if-exists=.env scripts/field-precheck.mjs --input "<项目 3MF 的路径>" --plate 1
 ```
 
-## 用 Bambu Connect 验证官方送印
+## 第一次用 Bambu Connect 试打
 
-1. 在同一台 Windows 电脑上安装 Bambu Connect，并在客户端确认目标打印机可选择。默认使用 `CXPRINT_CHANNEL=connect`。
-2. 网页中导入项目，把源文件和盘号绑定到一个打印机条目。选择该条目，确认空盘和设备可打印后提交。网页切片产物位于 `data/live/slices/<任务 ID>/`。
-3. 在 Connect 窗口核对产物与打印盘，选择之前约定的设备并点击发送。设备屏幕出现该样件并开始打印后，记下实际需要的人工操作。这条通道的网页状态是文件交接。
+1. 在同一台 Windows 电脑安装 Bambu Connect，登录后确认设备页能看到目标机。本机目标为 `X2DOOM`（X2D）。默认使用 `CXPRINT_CHANNEL=connect`，Connect 可以在打开工作台时保持关闭。
+2. 导入为目标机保存的短时单盘项目 3MF，并把它绑定到该打印机和盘号。已有绑定时直接用模型卡片选机。确认空盘后，点击一次「切片并打开 Connect」。
+3. 工作台自动检查导入入口、切片并核对产物。切片可从任务栏下载，也保存在 `data/live/slices/<任务 ID>/`。网页显示「已请求 Connect 导入」时，检查客户端是否弹出本次文件的导入窗口。
+4. 在 Connect 确认导入，核对目标设备在线且可用，以及文件、盘号、耗材和预计时间，然后发送。看到指定设备实际开始打印，才算首次送印通过。按 [实机验收表](field-validation.md) 记录结果。
+
+网页显示的是本地交接状态，设备在线和任务进度由 Connect 显示。若无弹窗，先检查 Connect 是否已有这次导入。需要手动打开时，从原任务下载产物，无需重新切片或再次提交。
 
 ## 用 Bambuddy 验证网页定向开印与状态回读
 

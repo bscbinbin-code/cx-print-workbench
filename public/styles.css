@@ -186,13 +186,13 @@ body {
   border: 1px solid var(--line);
   font-weight: 600;
 }
-.environment::before {
+.printer-channel-note { padding: 0 18px 14px; color: var(--muted); font-size: 12px; }
+.printer-state::before {
   content: "";
   width: 6px;
   height: 6px;
-  margin-right: 8px;
   border-radius: 50%;
-  background: #d45b30;
+  background: currentColor;
 }
 .shell { padding-top: clamp(28px, 5vw, 64px); }
 .stage { overflow: visible; padding: 0; background: none; box-shadow: none; }

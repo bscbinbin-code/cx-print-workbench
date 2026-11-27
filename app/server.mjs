@@ -10,7 +10,7 @@ import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
 import { createBambuddy, knownModel } from './bambuddy.mjs';
-import { selectedChannel, sendSlicedFile } from './send-channel.mjs';
+import { checkConnectReadiness, selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
 import { createStudioSlice } from './studio-slicer.mjs';
 
@@ -46,6 +46,17 @@ if (!store.get().mode) {
 }
 
 const channel = selectedChannel(process.env);
+let connectReadiness;
+let connectCheckedAt = 0;
+
+function getConnectReadiness(refresh = false) {
+  if (refresh || !connectReadiness || Date.now() - connectCheckedAt > 5000) {
+    connectCheckedAt = Date.now();
+    connectReadiness = checkConnectReadiness();
+  }
+  return connectReadiness;
+}
+
 let device;
 let dispatch;
 if (channel === 'connect') {
@@ -177,6 +188,7 @@ server.listen(port, '127.0.0.1', () => {
 });
 
 async function getDashboard() {
+  const connect = channel === 'connect' ? await getConnectReadiness() : null;
   let printers = [];
   let connectionError = null;
   try {
@@ -186,7 +198,7 @@ async function getDashboard() {
   }
   const state = store.get();
   const jobs = state.jobs.map(({ requestId, upstreamId, ...job }) => job).reverse();
-  return { mode, channel, connectionError, printers, models: state.models, jobs };
+  return { mode, channel, connect, connectionError, printers, models: state.models, jobs };
 }
 
 async function handleModel(request, response, url, { id, section, subId }) {
@@ -300,6 +312,7 @@ async function submitJob(request, response) {
   const printers = await upstream(() => device.listPrinters());
   const printer = printers.find((item) => item.id === printerId);
   if (!printer) throw problem(404, '找不到该打印机。');
+  const connect = channel === 'connect' ? await getConnectReadiness(true) : null;
 
   const result = store.update((state) => {
     const existing = matchingJob(state, requestId, modelId, printerId);
@@ -315,8 +328,10 @@ async function submitJob(request, response) {
     if (state.jobs.some((job) => job.printerId === printerId && isActiveJob(job))) {
       throw problem(409, '这台打印机已有进行中或待确认的任务，请先查看任务状态。');
     }
-    const requiredState = channel === 'connect' ? 'configured' : 'idle';
-    if (printer.state !== requiredState) throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
+    if (channel === 'bambuddy' && printer.state !== 'idle') {
+      throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
+    }
+    if (connect && !connect.ready) throw problem(503, connect.message);
 
     const timestamp = new Date().toISOString();
     const job = {
@@ -360,7 +375,7 @@ function getModel(state, id) {
 function createConnectPrinters(store) {
   return {
     async listPrinters() {
-      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'configured' }));
+      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'unknown' }));
     },
     async savePrinter(input, id) {
       return store.update((state) => {
@@ -370,7 +385,7 @@ function createConnectPrinters(store) {
         const printer = { id: id ?? randomUUID(), name: input.name, model: input.model };
         if (existing) Object.assign(existing, printer);
         else state.connectPrinters.push(printer);
-        return { ...printer, state: 'configured' };
+        return { ...printer, state: 'unknown' };
       });
     },
   };

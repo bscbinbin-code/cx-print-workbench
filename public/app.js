@@ -3,7 +3,6 @@ const $ = (id) => document.getElementById(id);
 const statuses = {
   idle: ['空闲', 'good'],
   ready: ['就绪', 'good'],
-  configured: ['已登记 · 状态未读取', 'alert'],
   available: ['可用', 'good'],
   online: ['在线，待确认', 'alert'],
   offline: ['离线', 'error'],
@@ -12,7 +11,7 @@ const statuses = {
   preparing: ['设备准备中', 'active'],
   slicing: ['切片中', 'active'],
   handing_off: ['正在交给 Connect', 'active'],
-  handed_to_connect: ['已交给 Connect，尚未确认开印', 'alert'],
+  handed_to_connect: ['已请求 Connect 导入', 'alert'],
   uploading: ['上传中', 'active'],
   waiting_for_start: ['等待开印', 'active'],
   printing: ['打印中', 'active'],
@@ -30,7 +29,8 @@ const statuses = {
   unknown: ['状态待确认', 'alert'],
 };
 const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped', 'handed_to_connect']);
-const readyToPrint = (printer) => toKey(printer?.state) === (dashboard.channel === 'connect' ? 'configured' : 'idle');
+const canSelectPrinter = (printer) => Boolean(printer) &&
+  (dashboard.channel === 'connect' || toKey(printer.state) === 'idle');
 
 let dashboard = { mode: null, connectionError: null, models: [], printers: [], jobs: [] };
 let connectionFailure = '';
@@ -218,9 +218,9 @@ function render() {
   const environment = $('environment');
   environment.dataset.mode = dashboard.mode ?? '';
   environment.textContent = dashboard.channel === 'connect'
-    ? 'Bambu Connect'
+    ? '送印方式 · Bambu Connect'
     : dashboard.channel === 'bambuddy'
-      ? '局域网 Bambuddy'
+      ? '送印方式 · 局域网 Bambuddy'
       : dashboard.mode === 'demo'
         ? '演示模式'
         : connectionFailure ? '连接失败' : '连接中';
@@ -228,6 +228,9 @@ function render() {
   const warning = connectionFailure || dashboard.connectionError;
   $('connection').hidden = !warning;
   $('connection-text').textContent = warning || '';
+  const printerNote = $('printer-channel-note');
+  printerNote.hidden = dashboard.channel !== 'connect';
+  printerNote.textContent = dashboard.connect?.message ?? '正在检查 Connect 导入入口。';
   $('library-count').textContent = dashboard.models.length + ' 个模型集合';
   document.querySelector('[data-action="import"]').hidden = dashboard.models.length === 0;
   const activeJobs = dashboard.jobs.filter((job) => !finalStates.has(toKey(job.state))).length;
@@ -291,7 +294,11 @@ function createPrinterRows(printers) {
   return printers.map((printer) => {
     const row = node('article', 'printer-row');
     const details = node('div', 'printer-main');
-    details.append(node('div', 'row-name', printer.name), node('div', 'printer-detail', printer.model || '未填写机型'), statusPill(printer.state));
+    details.append(node('div', 'row-name', printer.name), node('div', 'printer-detail', printer.model || '未填写机型'));
+    const state = statusPill(printer.state);
+    state.classList.add('printer-state');
+    if (dashboard.channel === 'connect') state.textContent = '实体机状态：无法读取';
+    details.append(state);
     const edit = button('设置', 'button-small button-quiet', () => openPrinter(printer.id));
     edit.setAttribute('aria-label', '设置打印机：' + printer.name);
     row.append(details, edit);
@@ -567,6 +574,14 @@ function openPrint(modelId) {
   if (!model.mappings.length) {
     return showDialog('选择打印机', messageAndAction('该模型还没有关联打印机。', '配置关联', () => openMapping(model.id)));
   }
+  const viaConnect = dashboard.channel === 'connect';
+  if (viaConnect && dashboard.connect?.ready !== true) {
+    return showDialog('无法提交', messageAndAction(
+      dashboard.connect?.message ?? '尚未确认 Connect 导入入口，请刷新页面后重试。',
+      '关闭',
+      closeDialog,
+    ));
+  }
 
   const choices = node('div', 'choice-list');
   let hasAvailablePrinter = false;
@@ -578,13 +593,14 @@ function openPrint(modelId) {
     selection.name = 'printer';
     selection.value = mapping.printerId;
     selection.required = true;
-    selection.disabled = Boolean(!file || dashboard.connectionError || connectionFailure || !readyToPrint(printer));
+    selection.disabled = Boolean(!file || dashboard.connectionError || connectionFailure || !canSelectPrinter(printer));
     if (!selection.disabled) hasAvailablePrinter = true;
     const line = node('label', 'choice-row');
     const text = node('span');
     text.append(node('strong', '', printer?.name ?? '不可见设备（' + mapping.printerId + '）'));
     text.append(node('span', 'printer-detail', (file?.name ?? '缺少文件') + ' · 盘 ' + mapping.plate));
-    line.append(selection, text, statusPill(printer?.state ?? 'offline'));
+    line.append(selection, text);
+    if (dashboard.channel === 'bambuddy') line.append(statusPill(printer?.state ?? 'offline'));
     choices.append(line);
   }
 
@@ -592,16 +608,19 @@ function openPrint(modelId) {
   confirm.type = 'checkbox';
   confirm.required = true;
   const confirmField = node('label', 'check-field');
-  confirmField.append(confirm, node('span', '', '我已确认打印盘已清空，设备可以打印。'));
+  confirmField.append(confirm, node('span', '', '我已确认打印盘已清空。'));
   let requestId = '';
   let requestPrinterId = '';
   const form = node('form', 'form');
-  const submitHint = dashboard.channel === 'connect'
-    ? '这里的设备用于匹配 3MF。切片后需在 Bambu Connect 核对并选择同一台实体设备。'
+  const submitHint = viaConnect
+    ? '工作台会切片并打开 Connect。由 Connect 显示实体打印机是否可发送。'
     : '仅空闲设备可提交新任务。';
-  form.append(node('p', 'muted', submitHint), choices, confirmField, formActions('确认并提交'));
+  form.append(node('p', 'muted', submitHint), choices, confirmField, formActions(viaConnect ? '切片并打开 Connect' : '确认并提交'));
   const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
+  choices.addEventListener('change', () => {
+    confirm.checked = false;
+  });
   form.addEventListener('change', () => {
     submit.disabled = !choices.querySelector('input:checked') || !confirm.checked;
   });
@@ -615,14 +634,16 @@ function openPrint(modelId) {
     if (!printerId || !confirm.checked) throw new Error('请选择打印机，并确认空盘及设备状态。');
     const printer = dashboard.printers.find(({ id }) => sameId(id, printerId));
     const retry = requestId && requestPrinterId === printerId;
-    if (!retry && (dashboard.connectionError || connectionFailure || !readyToPrint(printer))) {
+    if (!retry && (dashboard.connectionError || connectionFailure || !canSelectPrinter(printer))) {
       throw new Error('设备状态已变化，请关闭窗口后重新选择。');
     }
     if (!retry) {
       requestId = globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + '-' + Math.random().toString(36).slice(2);
       requestPrinterId = printerId;
     }
-    await api('/api/jobs', 'POST', { modelId: model.id, printerId, confirmed: true, requestId });
+    await api('/api/jobs', 'POST', {
+      modelId: model.id, printerId, confirmed: true, requestId,
+    });
   }, closeDialog, '已提交打印任务'));
   showDialog('选择打印机 · ' + model.name, form);
 }

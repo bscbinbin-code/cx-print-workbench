@@ -266,6 +266,6 @@ export async function runSend({ workspace, printerId, env = process.env, openImp
   draft.dispatchStatus = sent.label;
   draft.printer = sent.status === 'queued'
     ? '已进入局域网队列，等待打印机确认开印。'
-    : '尚未确认开印。状态只表示已交给 Bambu Connect，官方窗口仍要人工选择打印盘、打印机并点击发送。';
+    : '尚未确认开印。Windows 已发出导入请求。请在 Connect 确认文件已出现，核对打印盘与目标设备后发送。';
   return finish(workspace, draft, 0);
 }

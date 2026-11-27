@@ -197,8 +197,8 @@ test('send uses the saved slice and reports Bambu Connect without calling it a s
   assert.match(opened[0], /^bambu-connect:\/\/import-file\?path=/);
   assert.match(opened[0], /name=/);
   assert.match(opened[0], /version=1\.0\.0/);
-  assert.equal(sent.report.dispatchStatus, '已交给 Bambu Connect');
-  assert.match(sent.text, /已交给 Bambu Connect/);
+  assert.equal(sent.report.dispatchStatus, '已请求 Bambu Connect 导入');
+  assert.match(sent.text, /已请求 Bambu Connect 导入/);
   assert.match(sent.text, /尚未确认开印/);
   assert.doesNotMatch(sent.text, /已开印|打印中|已完成|printing|completed/);
   assert.doesNotMatch(sent.text, forbidden);
