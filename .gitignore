@@ -2,9 +2,11 @@ node_modules/
 .npm-cache/
 .env
 .env.*
+!.env.example
 *.local.yml
 .dsh/
 .dsh-smoke/
 logs/
+data/
 *.gcode
 *.gcode.3mf

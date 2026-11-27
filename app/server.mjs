@@ -1,0 +1,372 @@
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { basename, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createStore } from './store.mjs';
+import { inspectThreeMf } from './three-mf.mjs';
+import { createDemoDevice, initializeDemo } from './demo.mjs';
+import { createBambuddy } from './bambuddy.mjs';
+import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
+
+const mode = process.argv.includes('--live') ? 'live'
+  : process.argv.includes('--demo') ? 'demo'
+    : (process.env.DDY_MODE || 'demo');
+if (!['demo', 'live'].includes(mode)) throw new Error('DDY_MODE 需为 demo 或 live。');
+
+const port = Number(process.env.DDY_PORT || process.env.PORT || 4173);
+const pollMs = Number(process.env.DDY_POLL_MS || (mode === 'demo' ? 200 : 3000));
+if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('DDY_PORT 无效。');
+if (!Number.isInteger(pollMs) || pollMs < 100) throw new Error('DDY_POLL_MS 需至少为 100。');
+
+const directory = process.env.DDY_DATA_DIR
+  ? resolve(process.env.DDY_DATA_DIR)
+  : fileURLToPath(new URL('../data/' + mode + '/', import.meta.url));
+const store = createStore(directory);
+if (store.get().mode && store.get().mode !== mode) {
+  throw new Error('数据目录属于另一运行模式。请为 demo 和 live 使用不同目录。');
+}
+if (mode === 'demo' && !store.get().initialized) initializeDemo(store);
+if (!store.get().mode) {
+  store.update((current) => {
+    current.mode = mode;
+    current.initialized = true;
+  });
+}
+
+const device = mode === 'demo'
+  ? createDemoDevice(store)
+  : createBambuddy({
+    baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
+    apiKey: process.env.BAMBUDDY_API_KEY,
+    slicePresets: process.env.DDY_SLICE_PRESETS_JSON ? JSON.parse(process.env.DDY_SLICE_PRESETS_JSON) : undefined,
+  });
+const runner = createJobRunner({ store, device, pollMs, mode });
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const STATIC_FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/brand-logo.png': ['brand-logo.png', 'image/png'],
+};
+
+const server = http.createServer(async (request, response) => {
+  try {
+    const site = new URL('http://' + request.headers.host);
+    if (!['127.0.0.1', 'localhost'].includes(site.hostname)) throw problem(403, '此应用只接受本机访问。');
+    const url = new URL(request.url, site);
+    const method = request.method;
+    const origin = request.headers.origin;
+    if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && origin && origin !== site.origin) {
+      throw problem(403, '请从本机应用页面执行此操作。');
+    }
+    const path = url.pathname;
+    const staticFile = Object.hasOwn(STATIC_FILES, path) ? STATIC_FILES[path] : null;
+    if (method === 'GET' && staticFile) {
+      const [file, type] = staticFile;
+      return reply(response, 200, readFileSync(new URL('../public/' + file, import.meta.url)), type);
+    }
+
+    if (method === 'GET' && path === '/api/health') return json(response, 200, { mode });
+    if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
+    if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
+
+    if (method === 'POST' && path === '/api/models') {
+      const input = await readJson(request);
+      const model = { id: randomUUID(), name: required(input.name, '模型名称', 80), files: [], mappings: [] };
+      store.update((state) => state.models.push(model));
+      return json(response, 201, model);
+    }
+
+    const modelRoute = /^\/api\/models\/([\w-]+)(?:\/(files|mappings)(?:\/([\w-]+))?)?$/.exec(path);
+    if (modelRoute) {
+      const [, id, section, subId] = modelRoute;
+      return await handleModel(request, response, url, { id, section, subId });
+    }
+
+    const printerRoute = /^\/api\/printers(?:\/([\w-]+))?$/.exec(path);
+    if (printerRoute && (method === 'POST' && !printerRoute[1] || method === 'PATCH' && printerRoute[1])) {
+      const input = await readJson(request);
+      const id = printerRoute[1];
+      const printer = await upstream(() => device.savePrinter(printerInput(input, !!id), id));
+      return json(response, id ? 200 : 201, printer);
+    }
+
+    const previewRoute = /^\/api\/previews\/([\w-]+)$/.exec(path);
+    if (method === 'GET' && previewRoute) {
+      const image = store.previewPath(previewRoute[1]);
+      if (!existsSync(image)) throw problem(404, '没有可用的预览图。');
+      return reply(response, 200, readFileSync(image), 'image/png');
+    }
+
+    throw problem(404, '找不到该页面或接口。');
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+runner.start();
+server.listen(port, '127.0.0.1', () => {
+  const address = 'http://127.0.0.1:' + server.address().port;
+  console.log('DDY ' + mode + ' · ' + address);
+  if (process.platform === 'win32' && process.argv.includes('--open')) {
+    const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', address], {
+      detached: true, stdio: 'ignore', windowsHide: true,
+    });
+    browser.on('error', () => console.log('请在浏览器打开 ' + address));
+    browser.unref();
+  }
+});
+
+async function getDashboard() {
+  let printers = [];
+  let connectionError = null;
+  try {
+    printers = await device.listPrinters();
+  } catch (error) {
+    connectionError = error.message || '暂时无法连接 Bambuddy。';
+  }
+  const state = store.get();
+  const jobs = state.jobs.map(({ requestId, upstreamId, ...job }) => job).reverse();
+  return { mode, connectionError, printers, models: state.models, jobs };
+}
+
+async function handleModel(request, response, url, { id, section, subId }) {
+  const method = request.method;
+  if (!section && method === 'PATCH') {
+    const input = await readJson(request);
+    const name = required(input.name, '模型名称', 80);
+    const model = store.update((state) => {
+      const current = getModel(state, id);
+      current.name = name;
+      return current;
+    });
+    return json(response, 200, model);
+  }
+
+  if (!section && method === 'DELETE') {
+    store.update((state) => {
+      getModel(state, id);
+      state.models = state.models.filter((model) => model.id !== id);
+    });
+    return json(response, 200, { ok: true });
+  }
+
+  if (section === 'files' && !subId && method === 'POST') {
+    const name = safeFileName(url.searchParams.get('name'));
+    getModel(store.get(), id);
+    const bytes = await readBytes(request, MAX_FILE_BYTES);
+    let metadata;
+    try {
+      metadata = inspectThreeMf(bytes);
+    } catch (error) {
+      throw problem(400, error.message);
+    }
+    getModel(store.get(), id);
+    const fileId = randomUUID();
+    const { thumbnail, ...details } = metadata;
+    const file = { id: fileId, name, ...details, thumbnailUrl: thumbnail ? '/api/previews/' + fileId : null };
+    writeFileSync(store.originalPath(fileId), bytes, { flag: 'wx' });
+    if (thumbnail) writeFileSync(store.previewPath(fileId), thumbnail, { flag: 'wx' });
+    store.update((state) => getModel(state, id).files.push(file));
+    return json(response, 201, file);
+  }
+
+  if (section === 'files' && subId && method === 'DELETE') {
+    store.update((state) => {
+      const model = getModel(state, id);
+      if (!model.files.some((file) => file.id === subId)) throw problem(404, '找不到该文件。');
+      model.files = model.files.filter((file) => file.id !== subId);
+      model.mappings = model.mappings.filter((mapping) => mapping.fileId !== subId);
+    });
+    return json(response, 200, { ok: true });
+  }
+
+  if (section === 'files' && subId && method === 'PATCH') {
+    const { targetModelId } = await readJson(request);
+    const file = store.update((state) => {
+      const source = getModel(state, id);
+      const target = getModel(state, targetModelId);
+      const current = source.files.find((item) => item.id === subId);
+      if (!current) throw problem(404, '找不到该文件。');
+      if (source.id === target.id) return current;
+      source.files = source.files.filter((item) => item.id !== subId);
+      source.mappings = source.mappings.filter((mapping) => mapping.fileId !== subId);
+      target.files.push(current);
+      return current;
+    });
+    return json(response, 200, file);
+  }
+
+  if (section === 'mappings' && subId && method === 'PUT') {
+    const { fileId, plate } = await readJson(request);
+    const printers = await upstream(() => device.listPrinters());
+    if (!printers.some((printer) => printer.id === subId)) throw problem(404, '找不到该打印机。');
+    const mapping = store.update((state) => {
+      const model = getModel(state, id);
+      const file = model.files.find((item) => item.id === fileId);
+      if (!file || !file.plates.includes(plate)) throw problem(400, '请为这个模型选择有效的 3MF 文件和打印盘。');
+      const next = { printerId: subId, fileId, plate };
+      model.mappings = model.mappings.filter((item) => item.printerId !== subId);
+      model.mappings.push(next);
+      return next;
+    });
+    return json(response, 200, mapping);
+  }
+
+  if (section === 'mappings' && subId && method === 'DELETE') {
+    store.update((state) => {
+      const model = getModel(state, id);
+      model.mappings = model.mappings.filter((mapping) => mapping.printerId !== subId);
+    });
+    return json(response, 200, { ok: true });
+  }
+  throw problem(404, '找不到该模型操作。');
+}
+
+async function submitJob(request, response) {
+  const { modelId, printerId, confirmed, requestId } = await readJson(request);
+  if (confirmed !== true) throw problem(400, '请先确认打印盘已清空且设备可以打印。');
+  required(requestId, '提交编号', 100);
+  required(printerId, '打印机', 100);
+  required(modelId, '模型', 100);
+  const previous = matchingJob(store.get(), requestId, modelId, printerId);
+  if (previous) return json(response, 200, previous);
+
+  const initialModel = getModel(store.get(), modelId);
+  if (!initialModel.mappings.some((item) => item.printerId === printerId)) {
+    throw problem(400, '当前模型没有关联这台打印机。');
+  }
+  const printers = await upstream(() => device.listPrinters());
+  const printer = printers.find((item) => item.id === printerId);
+  if (!printer) throw problem(404, '找不到该打印机。');
+
+  const result = store.update((state) => {
+    const existing = matchingJob(state, requestId, modelId, printerId);
+    if (existing) return { job: existing, isNew: false };
+    const model = getModel(state, modelId);
+    const mapping = model.mappings.find((item) => item.printerId === printerId);
+    const file = model.files.find((item) => item.id === mapping?.fileId);
+    if (!file) throw problem(400, '当前模型没有关联这台打印机。');
+    if (mode === 'live' && !file.hasProjectSettings) {
+      throw problem(400, '实机打印需要从 Bambu Studio 保存的项目 3MF，其中应包含打印配置。');
+    }
+    if (state.jobs.some((job) => job.printerId === printerId && isActiveJob(job))) {
+      throw problem(409, '这台打印机已有进行中或待确认的任务，请先查看任务状态。');
+    }
+    if (printer.state !== 'idle') throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
+
+    const timestamp = new Date().toISOString();
+    const job = {
+      id: randomUUID(), requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
+      fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
+      progress: null, message: '任务已创建，正在准备切片。', etaSeconds: null,
+      createdAt: timestamp, updatedAt: timestamp, startedAt: null, expectedAt: null,
+    };
+    state.jobs.push(job);
+    return { job, isNew: true };
+  });
+  json(response, result.isNew ? 201 : 200, result.job);
+  if (result.isNew) {
+    void runner.run(result.job, printer).catch(() => console.error('无法保存任务状态：' + result.job.id));
+  }
+}
+
+function matchingJob(state, requestId, modelId, printerId) {
+  const existing = state.jobs.find((job) => job.requestId === requestId);
+  if (existing && (existing.modelId !== modelId || existing.printerId !== printerId)) {
+    throw problem(409, '此提交编号已用于另一个打印任务。');
+  }
+  return existing;
+}
+
+function getModel(state, id) {
+  const model = state.models.find((item) => item.id === id);
+  if (!model) throw problem(404, '找不到该模型集合。');
+  return model;
+}
+
+function printerInput(input, updating) {
+  const result = {
+    name: required(input.name, '打印机名称', 80),
+    model: required(input.model, '打印机型号', 80),
+  };
+  if (mode === 'demo') return result;
+  if (input.ipAddress || !updating) result.ipAddress = required(input.ipAddress, '局域网地址', 255);
+  if (input.serialNumber || !updating) result.serialNumber = required(input.serialNumber, '序列号', 80);
+  if (input.accessCode || !updating) result.accessCode = required(input.accessCode, '局域网访问码', 80);
+  return result;
+}
+
+function safeFileName(value) {
+  const name = required(value, '文件名', 200);
+  if (name !== basename(name) || /[\u0000-\u001f<>:"/\\|?*]/.test(name) || !/\.3mf$/i.test(name)) {
+    throw problem(400, '请上传文件名有效的 .3mf 文件。');
+  }
+  return name;
+}
+
+function required(value, label, maxLength) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > maxLength) {
+    throw problem(400, label + '不能为空，长度最多 ' + maxLength + ' 个字符。');
+  }
+  return value.trim();
+}
+
+async function readBytes(request, maxBytes) {
+  if (Number(request.headers['content-length']) > maxBytes) throw problem(413, '文件或请求超过允许大小。');
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > maxBytes) throw problem(413, '文件或请求超过允许大小。');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+
+async function readJson(request) {
+  if (!/^application\/json(\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
+    throw problem(415, '请提交 JSON 格式的表单。');
+  }
+  const bytes = await readBytes(request, 16 * 1024);
+  try {
+    const result = JSON.parse(bytes.toString('utf8'));
+    if (!result || Array.isArray(result) || typeof result !== 'object') throw new Error('Expected object');
+    return result;
+  } catch {
+    throw problem(400, '无法读取提交内容。');
+  }
+}
+
+async function upstream(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error.statusCode) throw error;
+    throw problem(502, error.message || '无法连接 Bambuddy。');
+  }
+}
+
+function sendError(response, error) {
+  const code = Number(error.statusCode);
+  if (Number.isInteger(code) && code >= 400 && code <= 599) return json(response, code, { error: error.message });
+  console.error(error);
+  return json(response, 500, { error: '本地服务执行失败，请查看启动终端。' });
+}
+
+function json(response, status, value) {
+  return reply(response, status, JSON.stringify(value), 'application/json; charset=utf-8');
+}
+
+function reply(response, status, body, type) {
+  response.writeHead(status, {
+    'Content-Type': type,
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  response.end(body);
+}

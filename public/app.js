@@ -1,0 +1,628 @@
+const $ = (id) => document.getElementById(id);
+
+const statuses = {
+  idle: ['空闲', 'good'],
+  ready: ['就绪', 'good'],
+  available: ['可用', 'good'],
+  online: ['在线，待确认', 'alert'],
+  offline: ['离线', 'error'],
+  busy: ['忙碌', 'active'],
+  queued: ['等候中', 'active'],
+  preparing: ['设备准备中', 'active'],
+  slicing: ['切片中', 'active'],
+  uploading: ['上传中', 'active'],
+  waiting_for_start: ['等待开印', 'active'],
+  printing: ['打印中', 'active'],
+  running: ['打印中', 'active'],
+  completed: ['已完成', 'good'],
+  finished: ['已完成', 'good'],
+  finish: ['已完成', 'good'],
+  failed: ['失败', 'error'],
+  error: ['错误', 'error'],
+  cancelled: ['已取消', 'error'],
+  canceled: ['已取消', 'error'],
+  stopped: ['已停止', 'error'],
+  paused: ['已暂停', 'alert'],
+  awaiting_plate_clear: ['待清盘', 'alert'],
+  unknown: ['状态待确认', 'alert'],
+};
+const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped']);
+const readyToPrint = (printer) => toKey(printer?.state) === 'idle';
+
+let dashboard = { mode: null, connectionError: null, models: [], printers: [], jobs: [] };
+let connectionFailure = '';
+let reloadSequence = 0;
+let activeRefreshes = 0;
+let formBusy = false;
+let toastTimer;
+let initialFocus;
+const previousSections = new Map();
+
+const toKey = (value) => String(value ?? '').trim().toLowerCase();
+const sameId = (first, second) => String(first) === String(second);
+const modelById = (id) => dashboard.models.find((model) => sameId(model.id, id));
+const getPath = (...parts) => '/api/' + parts.map((part) => encodeURIComponent(part)).join('/');
+const formatDate = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function button(text, className = 'button-outline', handleClick) {
+  const element = node('button', 'button ' + className, text);
+  element.type = 'button';
+  if (handleClick) element.addEventListener('click', handleClick);
+  return element;
+}
+
+function field(label, control) {
+  const wrapper = node('label', 'field');
+  wrapper.append(node('span', '', label), control);
+  return wrapper;
+}
+
+function textInput(placeholder = '', value = '', settings = {}) {
+  const element = node('input');
+  element.type = settings.type || 'text';
+  element.value = value;
+  element.placeholder = placeholder;
+  element.required = settings.required ?? false;
+  element.maxLength = settings.maxLength ?? 180;
+  element.autocomplete = 'off';
+  return element;
+}
+
+function makeSelect(options, current = '') {
+  const select = node('select');
+  for (const { value, label } of options) {
+    const item = node('option', '', label);
+    item.value = value;
+    select.append(item);
+  }
+  const values = Array.from(select.options, (option) => option.value);
+  if (values.includes(String(current))) select.value = current;
+  return select;
+}
+
+function statusPill(state) {
+  const [label, tone] = statuses[toKey(state)] ?? statuses.unknown;
+  return node('span', 'status tone-' + tone, label);
+}
+
+function uploadInput() {
+  const upload = node('input');
+  upload.type = 'file';
+  upload.required = true;
+  upload.accept = '.3mf';
+  return upload;
+}
+
+function formActions(primary, onSecondary, secondaryText = '取消') {
+  const actions = node('div', 'form-actions');
+  actions.append(button(secondaryText, 'button-outline', onSecondary ?? closeDialog));
+  if (primary) {
+    const submit = button(primary, 'button-primary');
+    submit.type = 'submit';
+    actions.append(submit);
+  }
+  return actions;
+}
+
+function showToast(text) {
+  const toast = $('toast');
+  toast.textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+  }, 4700);
+}
+
+function showDialog(title, content) {
+  const dialog = $('dialog');
+  $('dialog-title').textContent = title;
+  $('dialog-body').replaceChildren(content);
+  $('dialog-error').hidden = true;
+  if (!dialog.open) {
+    initialFocus = document.activeElement;
+    dialog.showModal();
+  }
+  const first = content.querySelector('input:not([disabled]), select:not([disabled]), button:not([disabled])');
+  first?.focus();
+}
+
+function closeDialog() {
+  if (!formBusy && $('dialog').open) $('dialog').close();
+}
+
+function showDialogError(error) {
+  const area = $('dialog-error');
+  area.textContent = error instanceof Error ? error.message : String(error);
+  area.hidden = false;
+}
+
+async function api(path, method = 'GET', body = undefined, raw = false) {
+  const options = { method, cache: 'no-store' };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' };
+    options.body = raw ? body : JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error('无法连接应用服务，请检查本地后台。');
+  }
+  if (response.status === 204 && response.ok) return null;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(data?.error || '请求失败（HTTP ' + response.status + '）。');
+  if (data === null) throw new Error('应用服务返回了无法识别的结果。');
+  return data;
+}
+
+async function reload(force = false) {
+  if (activeRefreshes && !force) return;
+  activeRefreshes += 1;
+  const sequence = ++reloadSequence;
+  try {
+    const data = await api('/api/dashboard');
+    if (sequence !== reloadSequence) return;
+    dashboard = data;
+    connectionFailure = '';
+  } catch (error) {
+    if (sequence !== reloadSequence) return;
+    connectionFailure = error.message;
+  } finally {
+    activeRefreshes -= 1;
+    if (sequence === reloadSequence) render();
+  }
+}
+
+function mutate(action, finish = () => {}, toast = '') {
+  return async (event) => {
+    event.preventDefault();
+    if (formBusy) return;
+    formBusy = true;
+    $('dialog-error').hidden = true;
+    const controls = [...$('dialog').querySelectorAll('button, input, select')].filter((control) => !control.disabled);
+    for (const control of controls) control.disabled = true;
+    try {
+      await action(event.currentTarget);
+      await reload(true);
+      formBusy = false;
+      finish();
+      if (toast) showToast(toast);
+    } catch (error) {
+      showDialogError(error);
+    } finally {
+      for (const control of controls) control.disabled = false;
+      formBusy = false;
+    }
+  };
+}
+
+function renderWhenChanged(name, container, values, callback) {
+  const signature = JSON.stringify(values);
+  if (previousSections.get(name) === signature) return;
+  previousSections.set(name, signature);
+  container.replaceChildren(...callback(values));
+}
+
+function render() {
+  const environment = $('environment');
+  environment.dataset.mode = dashboard.mode ?? '';
+  environment.textContent = dashboard.mode === 'demo'
+    ? '演示模式'
+    : dashboard.mode === 'live' ? '实机模式' : connectionFailure ? '连接失败' : '连接中';
+  $('demo-note').hidden = dashboard.mode !== 'demo';
+  const warning = connectionFailure || dashboard.connectionError;
+  $('connection').hidden = !warning;
+  $('connection-text').textContent = warning || '';
+  $('library-count').textContent = dashboard.models.length + ' 个模型集合';
+  const activeJobs = dashboard.jobs.filter((job) => !finalStates.has(toKey(job.state))).length;
+  $('active-count').textContent = activeJobs ? activeJobs + ' 项进行中' : '';
+  renderWhenChanged('models', $('model-grid'), dashboard.models, createModelCards);
+  renderWhenChanged('printers', $('printers'), dashboard.printers, createPrinterRows);
+  renderWhenChanged('jobs', $('jobs'), dashboard.jobs, createJobRows);
+}
+
+function createModelCards(models) {
+  if (!models.length) {
+    const empty = node('div', 'empty');
+    empty.append(node('h3', '', '模型库为空'), node('p', '', '导入带有打印配置的 3MF 文件。'), button('导入 3MF', 'button-primary', () => openImport()));
+    return [empty];
+  }
+  return models.map((model) => {
+    const preview = node('span', 'preview');
+    const fallback = node('span', 'preview-fallback');
+    const icon = node('span', 'preview-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    fallback.append(icon, node('span', '', '暂无预览'));
+    preview.append(fallback);
+    const thumbnail = model.files.find((file) => file.thumbnailUrl)?.thumbnailUrl;
+    if (thumbnail) {
+      const url = new URL(thumbnail, window.location.href);
+      if (url.origin === window.location.origin) {
+        const image = node('img');
+        image.alt = '';
+        image.loading = 'lazy';
+        image.addEventListener('load', () => { fallback.hidden = true; }, { once: true });
+        image.addEventListener('error', () => { image.remove(); }, { once: true });
+        image.src = url.href;
+        preview.append(image);
+      }
+    }
+    const info = node('span', 'card-info');
+    const deviceText = model.mappings.length ? '已关联 ' + model.mappings.length + ' 台' : '未关联设备';
+    info.append(node('span', 'card-name', model.name), node('span', 'card-meta', model.files.length + ' 个适配文件 · ' + deviceText));
+    const select = node('button', 'card-select');
+    select.type = 'button';
+    select.setAttribute('aria-label', '选择打印机：' + model.name);
+    select.addEventListener('click', () => openPrint(model.id));
+    select.append(preview, info);
+
+    const manage = button('管理', 'button-small button-quiet card-manage', () => openManage(model.id));
+    manage.setAttribute('aria-label', '管理：' + model.name);
+    const article = node('article', 'model-card');
+    article.append(select, manage);
+    return article;
+  });
+}
+
+function createPrinterRows(printers) {
+  if (!printers.length) return [node('p', 'panel-empty', '还没有打印机。')];
+  return printers.map((printer) => {
+    const row = node('article', 'printer-row');
+    const details = node('div', 'printer-main');
+    details.append(node('div', 'row-name', printer.name), node('div', 'printer-detail', printer.model || '未填写机型'), statusPill(printer.state));
+    const edit = button('设置', 'button-small button-quiet', () => openPrinter(printer.id));
+    edit.setAttribute('aria-label', '设置打印机：' + printer.name);
+    row.append(details, edit);
+    return row;
+  });
+}
+
+function formatEta(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(minutes / 60);
+  return hours ? hours + ' 小时 ' + minutes % 60 + ' 分钟' : minutes + ' 分钟';
+}
+
+function createJobRows(jobs) {
+  if (!jobs.length) return [node('p', 'panel-empty', '还没有打印任务。')];
+  return [...jobs]
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+    .map((job) => {
+      const row = node('article', 'job-row');
+      const heading = node('div', 'job-topline');
+      const status = statusPill(job.state);
+      if (toKey(job.state) === 'completed') status.textContent = '已完成 · 待取件';
+      heading.append(node('h3', 'job-title', job.modelName), status);
+      row.append(heading, node('div', 'job-detail', [job.printerName, job.fileName].filter(Boolean).join(' · ')));
+      if (job.message) row.append(node('div', 'job-message', job.message));
+      if (Number.isFinite(job.progress)) {
+        const percent = Math.min(100, Math.max(0, Math.round(job.progress)));
+        const line = node('div', 'progress-line');
+        const bar = node('progress');
+        bar.value = percent;
+        bar.max = 100;
+        bar.setAttribute('aria-label', '打印进度');
+        line.append(bar, node('span', '', percent + '%'));
+        row.append(line);
+      }
+      const meta = node('div', 'job-extra');
+      if (Number.isFinite(job.etaSeconds) && job.etaSeconds > 0 && !finalStates.has(toKey(job.state))) {
+        meta.append(node('span', '', '预计 ' + formatEta(job.etaSeconds)));
+      }
+      const date = new Date(job.createdAt);
+      if (Number.isFinite(date.getTime())) meta.append(node('time', '', formatDate.format(date)));
+      if (meta.children.length) row.append(meta);
+      return row;
+    });
+}
+
+function openImport(modelId) {
+  const modelOptions = dashboard.models.map(({ id, name }) => ({ value: id, label: name }));
+  const selection = makeSelect([{ value: '', label: '新建模型集合' }, ...modelOptions], modelId);
+  const name = textInput('例如：机械支架', '', { required: true });
+  const nameField = field('模型名称', name);
+  const fileInput = uploadInput();
+  let createdModelId;
+  let importedToModelId;
+  selection.addEventListener('change', updateTitle);
+  fileInput.addEventListener('change', () => {
+    if (!name.value && fileInput.files[0]) name.value = fileInput.files[0].name.replace(/\.3mf$/i, '');
+  });
+  function updateTitle() {
+    nameField.hidden = Boolean(selection.value);
+    name.required = !selection.value;
+  }
+  updateTitle();
+  const form = node('form', 'form');
+  form.append(field('模型集合', selection), nameField, field('3MF 文件', fileInput), formActions('导入'));
+  form.addEventListener('submit', mutate(async () => {
+    const file = fileInput.files[0];
+    if (!file || !/\.3mf$/i.test(file.name)) throw new Error('请选择 3MF 文件。');
+    if (!selection.value && !createdModelId && !name.value.trim()) throw new Error('请输入模型名称。');
+    if (!selection.value && !createdModelId) {
+      const model = await api('/api/models', 'POST', { name: name.value.trim() });
+      createdModelId = model.id;
+      const option = node('option', '', model.name);
+      option.value = model.id;
+      selection.append(option);
+      selection.value = model.id;
+      updateTitle();
+    }
+    importedToModelId = selection.value || createdModelId;
+    await api(getPath('models', importedToModelId, 'files') + '?name=' + encodeURIComponent(file.name), 'POST', file, true);
+  }, () => openManage(importedToModelId), '已导入 3MF'));
+  showDialog('导入 3MF', form);
+}
+
+function messageAndAction(message, actionText, action) {
+  const block = node('div', 'stack');
+  block.append(node('p', 'muted', message), button(actionText, 'button-outline', action));
+  return block;
+}
+
+function stateForm(actionText, saveAction, onSave, cancelAction, cancelText) {
+  const form = node('form', 'form');
+  form.append(formActions(actionText, cancelAction, cancelText));
+  form.addEventListener('submit', mutate(saveAction, onSave));
+  return form;
+}
+
+function openManage(modelId) {
+  const model = modelById(modelId);
+  if (!model) return showDialog('模型管理', messageAndAction('该模型集合已不存在。', '关闭', closeDialog));
+  const content = node('div', 'stack');
+  const rename = textInput('模型名称', model.name, { required: true });
+  const renameForm = node('form', 'form');
+  renameForm.append(field('模型名称', rename), formActions('保存名称'));
+  renameForm.addEventListener('submit', mutate(async () => {
+    if (!rename.value.trim()) throw new Error('请输入模型名称。');
+    await api(getPath('models', model.id), 'PATCH', { name: rename.value.trim() });
+  }, () => openManage(model.id), '已保存名称'));
+  content.append(renameForm);
+
+  const files = node('section', 'form-block');
+  const filesHeader = node('div', 'model-file-row');
+  filesHeader.append(node('h3', '', '3MF 文件'), button('添加文件', 'button-small button-outline', () => openImport(model.id)));
+  files.append(filesHeader);
+  if (!model.files.length) files.append(node('p', 'muted', '导入 3MF 后可建立设备关联。'));
+  for (const file of model.files) {
+    const row = node('div', 'model-file-row');
+    const actions = node('span', 'file-actions');
+    if (dashboard.models.some(({ id }) => !sameId(id, model.id))) {
+      const move = button('移到', 'button-small button-quiet', () => openMoveFile(model, file));
+      move.setAttribute('aria-label', '移动文件：' + file.name);
+      actions.append(move);
+    }
+    const remove = button('移除', 'button-small button-quiet', () => confirmRemoveFile(model, file));
+    remove.setAttribute('aria-label', '移除文件：' + file.name);
+    actions.append(remove);
+    row.append(node('span', 'muted', file.name), actions);
+    files.append(row);
+  }
+  content.append(files);
+
+  const mappingHeader = node('div', 'model-file-row');
+  mappingHeader.append(node('h3', '', '关联打印机'), button('配置关联', 'button-small button-outline', () => openMapping(model.id)));
+  const mappings = node('section', 'form-block');
+  mappings.append(mappingHeader);
+  if (!model.mappings.length) mappings.append(node('p', 'muted', '当前无关联。'));
+  for (const mapping of model.mappings) {
+    const printer = dashboard.printers.find(({ id }) => sameId(id, mapping.printerId));
+    const file = model.files.find(({ id }) => sameId(id, mapping.fileId));
+    const row = node('div', 'model-file-row');
+    const detail = node('span', 'muted', (printer?.name || '不可见设备（' + mapping.printerId + '）') + ' · ' + (file?.name ?? '缺少文件') + ' · 盘 ' + mapping.plate);
+    const unbind = button('解除', 'button-small button-quiet', () => confirmUnbind(model, mapping, printer?.name));
+    unbind.setAttribute('aria-label', '解除设备关联：' + (printer?.name ?? mapping.printerId));
+    row.append(detail, unbind);
+    mappings.append(row);
+  }
+  content.append(mappings);
+  const footer = node('div', 'form-actions');
+  footer.append(button('删除模型集合', 'button-danger push-start', () => confirmDeleteModel(model)), button('完成', 'button-outline', closeDialog));
+  content.append(footer);
+  showDialog('管理模型集合', content);
+}
+
+function openMapping(modelId) {
+  const model = modelById(modelId);
+  if (!model?.files.length) {
+    return showDialog('配置关联', messageAndAction('请先为这个集合导入 3MF。', '导入文件', () => openImport(modelId)));
+  }
+  if (!dashboard.printers.length) {
+    return showDialog('配置关联', messageAndAction('请先添加打印机。', '添加打印机', () => openPrinter(undefined, () => openMapping(modelId))));
+  }
+  const printer = makeSelect(dashboard.printers.map((item) => ({ value: item.id, label: [item.name, item.model].filter(Boolean).join(' · ') })));
+  const files = makeSelect(model.files.map((item) => ({ value: item.id, label: item.name })));
+  const plateField = node('label', 'field');
+  const info = node('p', 'muted');
+  let plates;
+
+  function chooseFile() {
+    const file = model.files.find(({ id }) => sameId(id, files.value));
+    const mapping = model.mappings.find(({ printerId }) => sameId(printerId, printer.value));
+    const options = (file?.plates ?? []).map((number) => ({ value: number, label: '盘 ' + number }));
+    plates = makeSelect(options, sameId(mapping?.fileId, files.value) ? mapping?.plate : '');
+    plates.required = true;
+    plateField.replaceChildren(node('span', '', '打印盘'), plates);
+    info.textContent = mapping ? '保存会覆盖该打印机现有的文件与打印盘关联。' : '保存后可从模型卡片选择这台打印机。';
+  }
+  function choosePrinter() {
+    const mapping = model.mappings.find(({ printerId }) => sameId(printerId, printer.value));
+    if (mapping && model.files.some(({ id }) => sameId(id, mapping.fileId))) files.value = mapping.fileId;
+    chooseFile();
+  }
+  printer.addEventListener('change', choosePrinter);
+  files.addEventListener('change', chooseFile);
+  choosePrinter();
+  const form = node('form', 'form');
+  const fileAndPlate = node('div', 'form-pair');
+  fileAndPlate.append(field('源文件', files), plateField);
+  form.append(field('打印机', printer), fileAndPlate, info, formActions('保存关联', () => openManage(model.id), '返回'));
+  form.addEventListener('submit', mutate(async () => {
+    if (!plates.value) throw new Error('该文件未识别出可用打印盘。');
+    await api(getPath('models', model.id, 'mappings', printer.value), 'PUT', { fileId: files.value, plate: Number(plates.value) });
+  }, () => openManage(model.id), '已保存设备关联'));
+  showDialog('配置文件与打印机', form);
+}
+
+function openMappingPicker() {
+  if (!dashboard.models.length) {
+    return showDialog('配置关联', messageAndAction('请先导入一个模型集合。', '导入 3MF', () => openImport()));
+  }
+  if (dashboard.models.length === 1) return openMapping(dashboard.models[0].id);
+  const selection = makeSelect(dashboard.models.map(({ id, name }) => ({ value: id, label: name })));
+  const form = node('form', 'form');
+  form.append(field('模型集合', selection), formActions('继续'));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    openMapping(selection.value);
+  });
+  showDialog('选择模型集合', form);
+}
+
+function openMoveFile(model, file) {
+  const choices = dashboard.models.filter(({ id }) => !sameId(id, model.id));
+  if (!choices.length) return openManage(model.id);
+  const target = makeSelect(choices.map(({ id, name }) => ({ value: id, label: name })));
+  let targetModelId;
+  const form = stateForm('移动文件', async () => {
+    targetModelId = target.value;
+    await api(getPath('models', model.id, 'files', file.id), 'PATCH', { targetModelId });
+  }, () => {
+    openManage(targetModelId);
+    showToast('文件已移动，请在目标集合重新配置设备关联。');
+  }, () => openManage(model.id), '返回');
+  form.prepend(node('p', 'muted', '移动「' + file.name + '」会解除它原有的打印机关联，原始 3MF 保留。'), field('目标模型集合', target));
+  showDialog('移动文件', form);
+}
+
+function showConfirmation(title, description, confirmText, perform, onSuccess, onBack) {
+  const form = stateForm(confirmText, perform, onSuccess, onBack, '返回');
+  form.prepend(node('p', 'muted', description));
+  form.querySelector('[type="submit"]').className = 'button button-danger';
+  showDialog(title, form);
+}
+
+function confirmRemoveFile(model, file) {
+  showConfirmation('移除文件关联', '从「' + model.name + '」移除「' + file.name + '」及其设备关联。原始 3MF 保留。', '移除文件',
+    () => api(getPath('models', model.id, 'files', file.id), 'DELETE'), () => openManage(model.id), () => openManage(model.id));
+}
+
+function confirmUnbind(model, mapping, printerName) {
+  showConfirmation('解除设备关联', '解除模型与「' + (printerName || mapping.printerId) + '」的关联。', '解除关联',
+    () => api(getPath('models', model.id, 'mappings', mapping.printerId), 'DELETE'), () => openManage(model.id), () => openManage(model.id));
+}
+
+function confirmDeleteModel(model) {
+  showConfirmation('删除模型集合', '删除「' + model.name + '」的集合记录与设备关联。原始 3MF 保留。', '删除集合',
+    () => api(getPath('models', model.id), 'DELETE'), closeDialog, () => openManage(model.id));
+}
+
+function openPrinter(printerId, afterSave = closeDialog) {
+  const printer = dashboard.printers.find(({ id }) => sameId(id, printerId));
+  const live = dashboard.mode === 'live';
+  const name = textInput('例如：P1S-01', printer?.name ?? '', { required: true });
+  const model = textInput('例如：P1S', printer?.model ?? '', { required: true });
+  const ipAddress = textInput(printer ? '留空保留现有地址' : '打印机局域网地址', printer?.ipAddress ?? '', { required: live && !printer });
+  const serialNumber = textInput(printer ? '留空保留现有序列号' : '打印机序列号', printer?.serialNumber ?? '', { required: live && !printer });
+  const accessCode = textInput(printer ? '留空保留现有访问码' : '设备 LAN 访问码', '', { type: 'password', required: live && !printer });
+  const form = node('form', 'form');
+  form.append(field('打印机名称', name), field('机型', model));
+  if (live) form.append(field('局域网地址', ipAddress), field('设备序列号', serialNumber), field('LAN 访问码', accessCode));
+  form.append(formActions('保存'));
+  form.addEventListener('submit', mutate(async () => {
+    if (!name.value.trim() || !model.value.trim()) throw new Error('请输入打印机名称和机型。');
+    const details = { name: name.value.trim(), model: model.value.trim() };
+    if (!printer || ipAddress.value.trim()) details.ipAddress = ipAddress.value.trim();
+    if (!printer || serialNumber.value.trim()) details.serialNumber = serialNumber.value.trim();
+    if (!printer || accessCode.value.trim()) details.accessCode = accessCode.value.trim();
+    await api(printer ? getPath('printers', printer.id) : '/api/printers', printer ? 'PATCH' : 'POST', details);
+  }, afterSave, '已保存打印机'));
+  showDialog(printer ? '打印机设置' : '添加打印机', form);
+}
+
+function openPrint(modelId) {
+  const model = modelById(modelId);
+  if (!model) return showDialog('选择打印机', messageAndAction('该模型集合已不存在。', '关闭', closeDialog));
+  if (!model.mappings.length) {
+    return showDialog('选择打印机', messageAndAction('该模型还没有关联打印机。', '配置关联', () => openMapping(model.id)));
+  }
+
+  const choices = node('div', 'choice-list');
+  let firstAvailable;
+  for (const mapping of model.mappings) {
+    const printer = dashboard.printers.find(({ id }) => sameId(id, mapping.printerId));
+    const file = model.files.find(({ id }) => sameId(id, mapping.fileId));
+    const selection = node('input');
+    selection.type = 'radio';
+    selection.name = 'printer';
+    selection.value = mapping.printerId;
+    selection.required = true;
+    selection.disabled = Boolean(!file || dashboard.connectionError || connectionFailure || !readyToPrint(printer));
+    if (!selection.disabled && !firstAvailable) firstAvailable = selection;
+    const line = node('label', 'choice-row');
+    const text = node('span');
+    text.append(node('strong', '', printer?.name ?? '不可见设备（' + mapping.printerId + '）'));
+    text.append(node('span', 'printer-detail', (file?.name ?? '缺少文件') + ' · 盘 ' + mapping.plate));
+    line.append(selection, text, statusPill(printer?.state ?? 'offline'));
+    choices.append(line);
+  }
+
+  const confirm = node('input');
+  confirm.type = 'checkbox';
+  confirm.required = true;
+  const confirmField = node('label', 'check-field');
+  confirmField.append(confirm, node('span', '', '我已确认打印盘已清空，设备可以打印。'));
+  let requestId = '';
+  let requestPrinterId = '';
+  const form = node('form', 'form');
+  form.append(node('p', 'muted', '仅空闲设备可提交新任务。'), choices, confirmField, formActions('确认并提交'));
+  const submit = form.querySelector('[type="submit"]');
+  if (firstAvailable) firstAvailable.checked = true;
+  else {
+    submit.disabled = true;
+    confirm.disabled = true;
+    form.prepend(node('p', 'muted', '当前没有可提交的关联设备。请检查设备状态或文件关联。'));
+  }
+
+  form.addEventListener('submit', mutate(async () => {
+    const printerId = choices.querySelector('input:checked')?.value;
+    if (!printerId || !confirm.checked) throw new Error('请选择打印机，并确认空盘及设备状态。');
+    const printer = dashboard.printers.find(({ id }) => sameId(id, printerId));
+    const retry = requestId && requestPrinterId === printerId;
+    if (!retry && (dashboard.connectionError || connectionFailure || !readyToPrint(printer))) {
+      throw new Error('设备状态已变化，请关闭窗口后重新选择。');
+    }
+    if (!retry) {
+      requestId = globalThis.crypto?.randomUUID?.() ?? String(Date.now()) + '-' + Math.random().toString(36).slice(2);
+      requestPrinterId = printerId;
+    }
+    await api('/api/jobs', 'POST', { modelId: model.id, printerId, confirmed: true, requestId });
+  }, closeDialog, '已提交打印任务'));
+  showDialog('选择打印机 · ' + model.name, form);
+}
+
+document.querySelector('[data-action="import"]').addEventListener('click', () => openImport());
+document.querySelector('[data-action="map"]').addEventListener('click', openMappingPicker);
+document.querySelector('[data-action="add-printer"]').addEventListener('click', () => openPrinter());
+document.querySelector('[data-action="close"]').addEventListener('click', closeDialog);
+$('retry').addEventListener('click', () => { void reload(true); });
+$('dialog').addEventListener('cancel', (event) => {
+  if (formBusy) event.preventDefault();
+});
+$('dialog').addEventListener('close', () => {
+  if (initialFocus?.isConnected) initialFocus.focus();
+});
+void reload();
+setInterval(() => {
+  if (!document.hidden && !formBusy) void reload();
+}, 1000);
+
