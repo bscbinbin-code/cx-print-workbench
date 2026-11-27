@@ -1,6 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { inspectThreeMf } from './three-mf.mjs';
+
+export const demoDisabledMessage = [
+  '演示已停用。服务器不再用计时把任务标成切片中、打印中或已完成。',
+  '验证模式请运行：npm run start:live',
+  '或：node app/server.mjs --live',
+  '也可以双击 start-live.cmd。',
+].join('\n');
 
 const SAMPLES = [
   { id: 'sample-bracket', title: '直角支架', name: 'bracket.3mf', printers: ['demo-p1s', 'demo-a1'] },
@@ -28,47 +34,4 @@ export function initializeDemo(store) {
     }
     state.initialized = true;
   });
-}
-
-export function createDemoDevice(store) {
-  return {
-    async listPrinters() {
-      return store.get().demoPrinters.map((printer) => {
-        const running = store.get().jobs.some((job) => job.printerId === printer.id && ['uploading', 'waiting_for_start', 'printing'].includes(job.state));
-        return running ? { ...printer, state: 'printing' } : { ...printer };
-      });
-    },
-    async savePrinter(input, id) {
-      return store.update((state) => {
-        const existing = state.demoPrinters.find((printer) => printer.id === id);
-        if (id && !existing) {
-          throw Object.assign(new Error('找不到该打印机。'), { statusCode: 404 });
-        }
-        const printer = { id: id ?? randomUUID(), name: input.name, model: input.model, state: 'idle' };
-        if (existing) Object.assign(existing, printer);
-        else state.demoPrinters.push(printer);
-        return printer;
-      });
-    },
-    async uploadFile() {
-      return { id: randomUUID() };
-    },
-    async startSlice() {
-      await new Promise((resolve) => setTimeout(resolve, 450));
-      return { fileId: randomUUID(), etaSeconds: 4 };
-    },
-    async enqueue() {
-      return { id: String(Date.now()) };
-    },
-    async getJob(id) {
-      const elapsed = Date.now() - Number(id);
-      if (elapsed < 550) return { state: 'waiting_for_start', progress: 0, etaSeconds: 4 };
-      if (elapsed >= 3700) return { state: 'completed', progress: 100, etaSeconds: 0 };
-      return {
-        state: 'printing',
-        progress: Math.round((elapsed - 550) / 3150 * 100),
-        etaSeconds: Math.ceil((3700 - elapsed) / 1000),
-      };
-    },
-  };
 }

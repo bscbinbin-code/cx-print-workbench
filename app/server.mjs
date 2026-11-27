@@ -1,22 +1,29 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
-import { createDemoDevice, initializeDemo } from './demo.mjs';
+import { demoDisabledMessage } from './demo.mjs';
 import { createBambuddy } from './bambuddy.mjs';
 import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
 
-const mode = process.argv.includes('--live') ? 'live'
-  : process.argv.includes('--demo') ? 'demo'
-    : (process.env.DDY_MODE || 'demo');
-if (!['demo', 'live'].includes(mode)) throw new Error('DDY_MODE 需为 demo 或 live。');
+const demoDisabled = process.argv.includes('--demo')
+  || (process.env.DDY_MODE === 'demo' && !process.argv.includes('--live'));
+if (demoDisabled) {
+  writeSync(2, demoDisabledMessage + '\n');
+  process.exit(1);
+}
+
+const mode = process.argv.includes('--live') || !process.env.DDY_MODE || process.env.DDY_MODE === 'live'
+  ? 'live'
+  : process.env.DDY_MODE;
+if (mode !== 'live') throw new Error('DDY_MODE 需为 live。演示模式已停用。验证模式请运行 npm run start:live。');
 
 const port = Number(process.env.DDY_PORT || process.env.PORT || 4173);
-const pollMs = Number(process.env.DDY_POLL_MS || (mode === 'demo' ? 200 : 3000));
+const pollMs = Number(process.env.DDY_POLL_MS || 3000);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('DDY_PORT 无效。');
 if (!Number.isInteger(pollMs) || pollMs < 100) throw new Error('DDY_POLL_MS 需至少为 100。');
 
@@ -27,7 +34,6 @@ const store = createStore(directory);
 if (store.get().mode && store.get().mode !== mode) {
   throw new Error('数据目录属于另一运行模式。请为 demo 和 live 使用不同目录。');
 }
-if (mode === 'demo' && !store.get().initialized) initializeDemo(store);
 if (!store.get().mode) {
   store.update((current) => {
     current.mode = mode;
@@ -35,13 +41,11 @@ if (!store.get().mode) {
   });
 }
 
-const device = mode === 'demo'
-  ? createDemoDevice(store)
-  : createBambuddy({
-    baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
-    apiKey: process.env.BAMBUDDY_API_KEY,
-    slicePresets: process.env.DDY_SLICE_PRESETS_JSON ? JSON.parse(process.env.DDY_SLICE_PRESETS_JSON) : undefined,
-  });
+const device = createBambuddy({
+  baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
+  apiKey: process.env.BAMBUDDY_API_KEY,
+  slicePresets: process.env.DDY_SLICE_PRESETS_JSON ? JSON.parse(process.env.DDY_SLICE_PRESETS_JSON) : undefined,
+});
 const runner = createJobRunner({ store, device, pollMs, mode });
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const STATIC_FILES = {
@@ -293,7 +297,6 @@ function printerInput(input, updating) {
     name: required(input.name, '打印机名称', 80),
     model: required(input.model, '打印机型号', 80),
   };
-  if (mode === 'demo') return result;
   if (input.ipAddress || !updating) result.ipAddress = required(input.ipAddress, '局域网地址', 255);
   if (input.serialNumber || !updating) result.serialNumber = required(input.serialNumber, '序列号', 80);
   if (input.accessCode || !updating) result.accessCode = required(input.accessCode, '局域网访问码', 80);

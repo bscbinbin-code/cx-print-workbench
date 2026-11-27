@@ -2,7 +2,7 @@
 
 `cxprint` `0.2.0-alpha.1` 是本地验证版。导入带打印参数的 3MF，用 Bambu Studio 命令行切片并核对，再按配置交给 Bambu Connect，或交给显式启用的 Bambuddy。版本仍是预发布，不是正式 1.0。GitHub 仓库名是 `cx-print-workbench`。本机目录仍是 `qq-bambu-harness-demo`，这里不移动历史提交。哪些已经核对，以 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) 为准。
 
-演示计时已停用，不能作为页面上的完成。页面上的完成只能来自真实通道返回的同一次任务。`npm start` 仍会加载 `app/demo.mjs`，它用时钟把演示任务走到完成；那次完成只留在本地测试里，不能当作验证结果。
+演示计时已停用。`npm start`、无参数启动 `app/server.mjs` 和 `start-demo.cmd` 都不会再调用演示设备，也不会用时钟把任务标成切片中、打印中或已完成。`--demo` 和 `DDY_MODE=demo` 会直接退出。页面上的完成只能来自真实通道返回的同一次任务。
 
 ## 在这台开发机上可以做的
 
@@ -30,7 +30,7 @@
 - 新建或归入模型集合，改名，在集合之间移动文件，删除集合。删除集合不删除已保存的原文件。
 - 把一个源文件和一个打印盘绑定到一台具体打印机。同一集合里同一台打印机只有一条绑定。
 - 从模型卡片选择已关联的打印机，确认空盘后提交。未关联时进入配置，不能直接发单。
-- 侧栏显示打印机和任务。`app/demo.mjs` 里的时钟只服务本地测试。验证版不把它当成完成。页面上要承认的完成，只能来自真实通道返回的同一次任务。
+- 侧栏显示打印机和任务。没有打印机时，页面不会在数秒内变成已完成。页面上要承认的完成，只能来自真实通道返回的同一次任务。
 - 实机模式的添加打印机、上传、按内嵌参数切片、入队和状态核对写在 `app/bambuddy.mjs`。自动化测试用假的 Bambuddy 接口验证过这条路径。尚未在本机真实 Bambuddy、Bambu Studio 命令行、Bambu Connect 和打印机上跑通。
 
 ## 技术栈与架构
@@ -52,7 +52,7 @@
 npm start
 ```
 
-然后打开 `http://127.0.0.1:4173`。关闭该进程即停止。不要把双击 `start-demo.cmd` 当作主路径。
+然后打开 `http://127.0.0.1:4173`。关闭该进程即停止。`start-demo.cmd` 会说明演示已停用并退出。验证模式用 `npm start`、`npm run start:live` 或 `start-live.cmd`。
 
 连接打印机的机器上，先按 [docs/quickstart.md](docs/quickstart.md) 准备 Bambu Studio，并按配置启用 Bambu Connect 或 Bambuddy。密钥只放在本机 `.env`，样例见 `.env.example`。
 
@@ -65,7 +65,7 @@ npm.cmd run check
 npm.cmd test
 ```
 
-`npm test` 覆盖导入与原文件保留、本地任务记录，以及用假 Bambuddy 验证的切片和发单规则。它不能代替真机上的三件观察。
+`npm test` 覆盖导入与原文件保留、默认启动和 `--demo` 不会把任务计时成已完成，以及用假 Bambuddy 验证的切片和发单规则。测试不连接真实打印机，也不要求安装 Bambu Studio。它不能代替真机上的三件观察。
 
 ## 限制与后续方向
 

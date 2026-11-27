@@ -7,5 +7,8 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-node --env-file-if-exists=.env app/server.mjs --demo --open
-if errorlevel 1 pause
+node --env-file-if-exists=.env app/server.mjs --demo
+if errorlevel 1 (
+    pause
+    exit /b 1
+)

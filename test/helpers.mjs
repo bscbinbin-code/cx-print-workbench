@@ -81,19 +81,22 @@ export function make3mf(printerModel) {
   return Buffer.concat([...fileRecords, directory, footer]);
 }
 
-export async function startServer(dataDir, servers, environment = {}) {
-  const processHandle = spawn(process.execPath, [serverFile], {
+export async function startServer(dataDir, servers, environment = {}, nodeArgs = []) {
+  const env = {
+    ...process.env,
+    DDY_DATA_DIR: dataDir,
+    DDY_POLL_MS: '100',
+    DDY_PORT: '0',
+    HOST: '127.0.0.1',
+    PORT: '0',
+    ...environment,
+  };
+  if (!Object.hasOwn(environment, 'DDY_MODE')) env.DDY_MODE = '';
+  if (!Object.hasOwn(environment, 'CXPRINT_CHANNEL')) delete env.CXPRINT_CHANNEL;
+  if (!Object.hasOwn(environment, 'DDY_SEND_CHANNEL')) delete env.DDY_SEND_CHANNEL;
+  const processHandle = spawn(process.execPath, [...nodeArgs, serverFile], {
     cwd: root,
-    env: {
-      ...process.env,
-      DDY_MODE: 'demo',
-      DDY_DATA_DIR: dataDir,
-      DDY_POLL_MS: '100',
-      DDY_PORT: '0',
-      HOST: '127.0.0.1',
-      PORT: '0',
-      ...environment,
-    },
+    env,
     windowsHide: true,
   });
   let stdout = '';
@@ -175,6 +178,6 @@ export async function waitForCompletion(base, id) {
     assert.notEqual(job.state, 'cancelled', job.message);
     await delay(200);
   }
-  assert.fail(`Demo job did not complete: ${JSON.stringify(job)}`);
+  assert.fail(`Job did not complete: ${JSON.stringify(job)}`);
 }
 
