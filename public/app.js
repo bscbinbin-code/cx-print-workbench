@@ -10,6 +10,8 @@ const statuses = {
   queued: ['等候中', 'active'],
   preparing: ['设备准备中', 'active'],
   slicing: ['切片中', 'active'],
+  handing_off: ['正在交给 Connect', 'active'],
+  handed_to_connect: ['已交给 Connect，尚未确认开印', 'alert'],
   uploading: ['上传中', 'active'],
   waiting_for_start: ['等待开印', 'active'],
   printing: ['打印中', 'active'],
@@ -26,7 +28,7 @@ const statuses = {
   awaiting_plate_clear: ['待清盘', 'alert'],
   unknown: ['状态待确认', 'alert'],
 };
-const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped']);
+const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped', 'handed_to_connect']);
 const readyToPrint = (printer) => toKey(printer?.state) === 'idle';
 
 let dashboard = { mode: null, connectionError: null, models: [], printers: [], jobs: [] };
@@ -214,9 +216,13 @@ function renderWhenChanged(name, container, values, callback) {
 function render() {
   const environment = $('environment');
   environment.dataset.mode = dashboard.mode ?? '';
-  environment.textContent = dashboard.mode === 'demo'
-    ? '演示模式'
-    : dashboard.mode === 'live' ? '实机模式' : connectionFailure ? '连接失败' : '连接中';
+  environment.textContent = dashboard.channel === 'connect'
+    ? 'Bambu Connect'
+    : dashboard.channel === 'bambuddy'
+      ? '局域网 Bambuddy'
+      : dashboard.mode === 'demo'
+        ? '演示模式'
+        : connectionFailure ? '连接失败' : '连接中';
   $('demo-note').hidden = dashboard.mode !== 'demo';
   const warning = connectionFailure || dashboard.connectionError;
   $('connection').hidden = !warning;
@@ -528,7 +534,7 @@ function confirmDeleteModel(model) {
 
 function openPrinter(printerId, afterSave = closeDialog) {
   const printer = dashboard.printers.find(({ id }) => sameId(id, printerId));
-  const live = dashboard.mode === 'live';
+  const live = dashboard.channel === 'bambuddy';
   const name = textInput('例如：P1S-01', printer?.name ?? '', { required: true });
   const model = textInput('例如：P1S', printer?.model ?? '', { required: true });
   const ipAddress = textInput(printer ? '留空保留现有地址' : '打印机局域网地址', printer?.ipAddress ?? '', { required: live && !printer });

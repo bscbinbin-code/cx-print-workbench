@@ -8,6 +8,7 @@ import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
 import { createBambuddy } from './bambuddy.mjs';
+import { selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
 
 const demoDisabled = process.argv.includes('--demo')
@@ -41,12 +42,40 @@ if (!store.get().mode) {
   });
 }
 
-const device = createBambuddy({
-  baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
-  apiKey: process.env.BAMBUDDY_API_KEY,
-  slicePresets: process.env.DDY_SLICE_PRESETS_JSON ? JSON.parse(process.env.DDY_SLICE_PRESETS_JSON) : undefined,
-});
-const runner = createJobRunner({ store, device, pollMs, mode });
+const channel = selectedChannel(process.env);
+let device;
+let dispatch;
+if (channel === 'connect') {
+  device = createConnectPrinters(store);
+  dispatch = {
+    async send(input) {
+      return sendSlicedFile({ channel: 'connect', filePath: input.path, name: input.name, env: process.env });
+    },
+  };
+} else if (channel === 'bambuddy') {
+  device = createBambuddy({
+    baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
+    apiKey: process.env.BAMBUDDY_API_KEY,
+    slicePresets: process.env.DDY_SLICE_PRESETS_JSON ? JSON.parse(process.env.DDY_SLICE_PRESETS_JSON) : undefined,
+  });
+  dispatch = {
+    async send(input) {
+      return sendSlicedFile({
+        channel: 'bambuddy',
+        filePath: input.path,
+        name: input.name,
+        printerId: input.printerId,
+        plate: input.plate,
+        bambuddy: device,
+        env: process.env,
+      });
+    },
+  };
+} else {
+  writeSync(2, '发单通道未配置，不能改用演示计时。\n');
+  process.exit(1);
+}
+const runner = createJobRunner({ store, device, dispatch, pollMs, mode, channel });
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -73,7 +102,7 @@ const server = http.createServer(async (request, response) => {
       return reply(response, 200, readFileSync(new URL('../public/' + file, import.meta.url)), type);
     }
 
-    if (method === 'GET' && path === '/api/health') return json(response, 200, { mode });
+    if (method === 'GET' && path === '/api/health') return json(response, 200, { mode, channel });
     if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
     if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
 
@@ -114,7 +143,7 @@ const server = http.createServer(async (request, response) => {
 runner.start();
 server.listen(port, '127.0.0.1', () => {
   const address = 'http://127.0.0.1:' + server.address().port;
-  console.log('DDY ' + mode + ' · ' + address);
+  console.log('DDY ' + mode + ' · ' + channel + ' · ' + address);
   if (process.platform === 'win32' && process.argv.includes('--open')) {
     const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', address], {
       detached: true, stdio: 'ignore', windowsHide: true,
@@ -134,7 +163,7 @@ async function getDashboard() {
   }
   const state = store.get();
   const jobs = state.jobs.map(({ requestId, upstreamId, ...job }) => job).reverse();
-  return { mode, connectionError, printers, models: state.models, jobs };
+  return { mode, channel, connectionError, printers, models: state.models, jobs };
 }
 
 async function handleModel(request, response, url, { id, section, subId }) {
@@ -266,7 +295,10 @@ async function submitJob(request, response) {
     const job = {
       id: randomUUID(), requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
       fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
-      progress: null, message: '任务已创建，正在准备切片。', etaSeconds: null,
+      progress: null, etaSeconds: null,
+      message: channel === 'connect'
+        ? '任务已创建，准备交给 Bambu Connect。尚未确认开印。'
+        : '任务已创建，准备发送已切片文件。',
       createdAt: timestamp, updatedAt: timestamp, startedAt: null, expectedAt: null,
     };
     state.jobs.push(job);
@@ -292,11 +324,31 @@ function getModel(state, id) {
   return model;
 }
 
+function createConnectPrinters(store) {
+  return {
+    async listPrinters() {
+      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'idle' }));
+    },
+    async savePrinter(input, id) {
+      return store.update((state) => {
+        state.connectPrinters ??= [];
+        const existing = state.connectPrinters.find((printer) => printer.id === id);
+        if (id && !existing) throw problem(404, '找不到该打印机。');
+        const printer = { id: id ?? randomUUID(), name: input.name, model: input.model, state: 'idle' };
+        if (existing) Object.assign(existing, printer);
+        else state.connectPrinters.push(printer);
+        return printer;
+      });
+    },
+  };
+}
+
 function printerInput(input, updating) {
   const result = {
     name: required(input.name, '打印机名称', 80),
     model: required(input.model, '打印机型号', 80),
   };
+  if (channel !== 'bambuddy') return result;
   if (input.ipAddress || !updating) result.ipAddress = required(input.ipAddress, '局域网地址', 255);
   if (input.serialNumber || !updating) result.serialNumber = required(input.serialNumber, '序列号', 80);
   if (input.accessCode || !updating) result.accessCode = required(input.accessCode, '局域网访问码', 80);

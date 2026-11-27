@@ -100,6 +100,16 @@ test('rejects a cut whose result did not use the embedded settings', async () =>
   assert.equal((await adapter.getSlice('50')).state, 'failed');
 });
 
+test('enqueues a caller-supplied gcode.3mf that Bambuddy did not slice', async () => {
+  const { adapter, calls } = fakeBambuddy({
+    '/api/v1/library/files/42': {
+      file_type: 'gcode.3mf', sliced_for_model: 'P1S', metadata: { nozzle_diameter: 0.4 },
+    },
+  });
+  assert.equal((await adapter.enqueue({ fileId: '42', printerId: '7', plate: 2 })).id, '99');
+  assert.equal(calls.some((call) => String(call.path).includes('/slice')), false);
+});
+
 test('enqueues the actual sole output plate and preserves administrator print defaults', async () => {
   const { adapter, calls } = fakeBambuddy();
   assert.deepEqual(await adapter.enqueue({ fileId: '42', printerId: '7', plate: 2 }), { id: '99', plate: 1 });

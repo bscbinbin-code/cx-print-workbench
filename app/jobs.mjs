@@ -1,4 +1,4 @@
-const ACTIVE = new Set(['queued', 'slicing', 'uploading', 'waiting_for_start', 'printing', 'paused', 'unknown']);
+const ACTIVE = new Set(['queued', 'slicing', 'handing_off', 'uploading', 'waiting_for_start', 'printing', 'paused', 'unknown']);
 const FINAL = new Set(['completed', 'failed', 'cancelled']);
 const RECHECK_AFTER_ETA = 5 * 60 * 1000;
 
@@ -8,7 +8,7 @@ export function problem(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function createJobRunner({ store, device, pollMs, mode }) {
+export function createJobRunner({ store, device, dispatch = null, pollMs, mode, channel = mode }) {
   const inflight = new Set();
   const nextPoll = new Map();
   const now = () => new Date().toISOString();
@@ -25,17 +25,23 @@ export function createJobRunner({ store, device, pollMs, mode }) {
     const interrupted = store.get().jobs.filter((job) => isActiveJob(job) && !job.upstreamId);
     for (const job of interrupted) {
       if (job.state === 'unknown') continue;
-      const attempted = job.state === 'uploading';
+      const attempted = job.state === 'uploading' || job.state === 'handing_off';
       change(job.id, {
         state: attempted ? 'unknown' : 'failed',
         message: attempted
-          ? '提交期间服务停止，请先在 Bambuddy 确认这台打印机的队列和设备状态。'
+          ? channel === 'connect'
+            ? '提交期间服务停止。请先在 Bambu Connect 确认是否已经导入该文件。尚未确认开印，不要重复发送。'
+            : '提交期间服务停止，请先在 Bambuddy 确认这台打印机的队列和设备状态。'
           : '后台处理在开印前中断。可以重新确认并提交。',
       });
     }
   }
 
   async function run(job, printer) {
+    if (mode !== 'demo') {
+      await runDispatch(job);
+      return;
+    }
     let submitting = false;
     try {
       change(job.id, { state: 'slicing', message: '使用原始 3MF 设置切片。' });
@@ -70,6 +76,60 @@ export function createJobRunner({ store, device, pollMs, mode }) {
     }
   }
 
+  async function runDispatch(job) {
+    let sending = false;
+    try {
+      if (!dispatch) {
+        change(job.id, { state: 'failed', message: '发单通道未配置，没有改用演示计时。' });
+        return;
+      }
+      change(job.id, {
+        state: channel === 'connect' ? 'handing_off' : 'uploading',
+        message: channel === 'connect' ? '正在打开 Bambu Connect。' : '正在把已切片文件送入局域网队列。',
+      });
+      sending = true;
+      const result = await dispatch.send({
+        path: store.originalPath(job.fileId),
+        name: job.fileName,
+        printerId: job.printerId,
+        plate: job.plate,
+      });
+      const status = result?.status || result?.outcome;
+      if (status === 'handed_to_connect') {
+        change(job.id, {
+          state: 'handed_to_connect',
+          progress: null,
+          etaSeconds: null,
+          message: result.message || '已交给 Bambu Connect。尚未确认开印。',
+        });
+        return;
+      }
+      if (status === 'queued' && result.upstreamId) {
+        change(job.id, {
+          upstreamId: String(result.upstreamId),
+          upstreamFileId: result.fileId ? String(result.fileId) : undefined,
+          upstreamPlate: result.plate ?? job.plate,
+          state: 'waiting_for_start',
+          message: result.message || '已进入局域网队列，等待打印机确认开印。',
+        });
+        return;
+      }
+      const unknown = status === 'unknown';
+      change(job.id, {
+        state: unknown ? 'unknown' : 'failed',
+        message: result?.message || (unknown ? '发单结果待确认。请先核对，不要重复发送。' : '发单失败。'),
+      });
+    } catch (error) {
+      const uncertain = sending && (error.uncertain ?? (!error.statusCode || error.statusCode >= 500));
+      change(job.id, {
+        state: uncertain ? 'unknown' : 'failed',
+        message: uncertain
+          ? '发单结果待确认。请先核对，不要重复发送。'
+          : error.message || '任务执行失败。',
+      });
+    }
+  }
+
   async function waitForSlice(id) {
     if (!id) throw new Error('后台未返回切片任务编号。');
     const stopAt = Date.now() + 30 * 60 * 1000;
@@ -86,6 +146,11 @@ export function createJobRunner({ store, device, pollMs, mode }) {
     if (inflight.has(job.id) || (nextPoll.get(job.id) ?? 0) > Date.now()) return;
     inflight.add(job.id);
     try {
+      if (typeof device.getJob !== 'function') {
+        change(job.id, { state: 'unknown', message: '当前发单通道不能确认开印。' });
+        nextPoll.set(job.id, Date.now() + pollMs);
+        return;
+      }
       const status = await device.getJob(job.upstreamId, {
         printerId: job.printerId,
         fileId: job.upstreamFileId,

@@ -77,7 +77,7 @@ async function startFakeBambuddy() {
       assert.ok(file instanceof File);
       state.uploads.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
       return json(response, 200, {
-        id: originalId, file_type: '3mf', filename: file.name, file_size: file.size, thumbnail_path: null,
+        id: slicedId, file_type: 'gcode.3mf', filename: file.name, file_size: file.size, thumbnail_path: null,
       });
     }
     if (method === 'GET' && endpoint === '/api/v1/library/files/' + originalId) {
@@ -86,7 +86,7 @@ async function startFakeBambuddy() {
     if (method === 'GET' && endpoint === '/api/v1/library/files/' + slicedId) {
       return json(response, 200, {
         file_type: 'gcode.3mf', sliced_for_model: 'P1S',
-        metadata: { used_embedded_settings: true, nozzle_diameter: 0.4 },
+        metadata: { nozzle_diameter: 0.4 },
       });
     }
     if (method === 'GET' && endpoint === '/api/v1/library/files/' + originalId + '/plates') {
@@ -209,12 +209,14 @@ test('live application preserves source settings and does not retry ambiguous di
 
   const { base } = await startServer(storage.path, servers, {
     DDY_MODE: 'live',
+    CXPRINT_CHANNEL: 'bambuddy',
     BAMBUDDY_URL: fake.url,
     BAMBUDDY_API_KEY: token,
     DDY_SLICE_PRESETS_JSON: '',
   });
   const initial = await dashboard(base);
   assert.equal(initial.mode, 'live');
+  assert.equal(initial.channel, 'bambuddy');
   assert.equal(initial.connectionError, null);
   assert.deepEqual(initial.printers.map(printer => printer.id).sort(), ['7', '8']);
   assert.equal(initial.models.length, 0);
@@ -234,9 +236,7 @@ test('live application preserves source settings and does not retry ambiguous di
   const job = expectStatus(await request(base, '/api/jobs', 'POST', submission), 201);
   await poll(() => fake.state.queueReads >= 2, 'No print status request for submitted queue item');
   assert.deepEqual(fake.state.uploads, [{ name: filename, bytes: original }]);
-  assert.equal(fake.state.slices.length, 1);
-  assert.equal(fake.state.slices[0].use_embedded_settings, true);
-  assert.equal(fake.state.slices[0].plate, 2);
+  assert.equal(fake.state.slices.length, 0);
   assert.equal(fake.state.queuePosts.length, 1);
   const print = fake.state.queuePosts[0];
   assert.equal(print.printer_id, 7);

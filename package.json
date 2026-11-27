@@ -10,7 +10,7 @@
     "start": "node --env-file-if-exists=.env app/server.mjs",
     "start:live": "node --env-file-if-exists=.env app/server.mjs --live",
     "check": "node --check app/server.mjs && node --check public/app.js && node --check scripts/qq-mcp.mjs && node --check scripts/status.mjs && node --check scripts/verify.mjs && node --check app/studio-slicer.mjs && node --check app/compare-settings.mjs && node --check app/send-channel.mjs && node --check app/field-run.mjs && node --check scripts/field-precheck.mjs && node --check scripts/field-send.mjs",
-    "test": "node --test app/bambuddy.test.mjs test/compare-settings.test.mjs test/demo.test.mjs test/live.test.mjs test/field-validation.test.mjs",
+    "test": "node --test app/bambuddy.test.mjs app/send-channel.test.mjs test/compare-settings.test.mjs test/demo.test.mjs test/live.test.mjs test/field-validation.test.mjs",
     "field:precheck": "node scripts/field-precheck.mjs",
     "field:send": "node scripts/field-send.mjs",
     "test:legacy": "node --test legacy/desktop-loop/scripts/job-machine.test.mjs legacy/desktop-loop/scripts/job.test.mjs",

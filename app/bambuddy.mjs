@@ -294,8 +294,8 @@ export function createBambuddy({ baseUrl, apiKey, slicePresets = {}, fetchImpl =
     const [printer, output, plateInfo, settings] = await Promise.all([
       request(printerRoute), request(fileRoute), request(fileRoute + '/plates'), request('settings/'),
     ]);
-    if (output.file_type !== 'gcode.3mf' || output.metadata?.used_embedded_settings !== true) {
-      throw adapterError('Bambuddy 文件库尚未确认此文件是按原预设生成的切片产物。', 409);
+    if (output.file_type !== 'gcode.3mf') {
+      throw adapterError('局域网通道只发送已经切片的 gcode.3mf。', 409);
     }
     validateTarget(output, knownModel(printer.model), plateInfo.embedded_printer, '切片产物');
     // Single-plate slicing can renumber the output plate. Only enqueue a

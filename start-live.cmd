@@ -7,5 +7,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+rem 显式选择局域网 Bambuddy。不设置 CXPRINT_CHANNEL 时启动的是 Bambu Connect。
+set CXPRINT_CHANNEL=bambuddy
 node --env-file-if-exists=.env app/server.mjs --live --open
 if errorlevel 1 pause
