@@ -2,6 +2,34 @@
 
 测试前记录项目提交、Bambuddy 版本、切片服务版本、操作系统、设备型号与固件、设备网络模式。用一台空闲打印机和一个短时样件，确认空盘、设备可打印，再由设备所有者授权试打或切换网络模式。
 
+## 验证包
+
+开发机可以先跑预检。发单要等人看完报告再决定。两条命令都写 `field/work/report.md`，里面有仓库版本、切片程序路径、实际参数、退出码、产物路径、核对结论、所选发单通道和第一个失败步骤。访问码、序列号、内网地址和用户私有路径不要抄进报告。
+
+样例是 `field/samples/short-single-plate.3mf`：单盘小立方，喷嘴 0.6，工艺 `0.28mm Draft @BBL P1S`。它不是业务模型。
+
+1. 只切片并核对。成功后停止，不发单，也不表示打印机已经开印。
+
+```powershell
+node scripts/field-precheck.mjs --input field/samples/short-single-plate.3mf --plate 1 --slicer "<Bambu Studio 的可执行文件>"
+```
+
+2. 现场人员确认报告里的核对结论是一致后，才运行发单。默认通道是 Bambu Connect。通道设成空值，或上一次成功产物不见了，这条命令失败。
+
+```powershell
+node scripts/field-send.mjs
+```
+
+Connect 的报告状态是「已交给 Bambu Connect」。这只说明文件交给了官方软件。
+
+### 必须到打印机旁边才算通过
+
+- 指定的那台机器屏幕上出现这一次任务，并且开始打。
+- 走 Bambu Connect 时，官方窗口是否还要选择打印盘、打印机并点击发送。
+- 网页如果后来显示完成，读到的必须是这一次任务。
+
+预检成功、报告写了「已交给 Bambu Connect」、以及开发机上的 `npm test`，都不能代替上面三条。
+
 ## 第一关 · 核心能力
 
 | 测试 | 做法 | 通过证据 |

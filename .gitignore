@@ -8,5 +8,6 @@ node_modules/
 .dsh-smoke/
 logs/
 data/
+field/work/
 *.gcode
 *.gcode.3mf

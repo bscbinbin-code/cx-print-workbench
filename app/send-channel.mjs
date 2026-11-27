@@ -1,0 +1,127 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createBambuddy } from './bambuddy.mjs';
+
+const CONNECT_MESSAGE = '已交给 Bambu Connect。请在官方软件中选择打印盘、打印机并点击发送。尚未确认开印。';
+
+export function selectedChannel(env = process.env) {
+  const raw = env.CXPRINT_CHANNEL ?? env.DDY_SEND_CHANNEL;
+  if (raw === undefined) return 'connect';
+  const value = String(raw).trim().toLowerCase();
+  if (value === '') return 'unconfigured';
+  if (value === 'connect' || value === 'bambu-connect') return 'connect';
+  if (value === 'bambuddy' || value === 'lan') return 'bambuddy';
+  return 'unconfigured';
+}
+
+export function connectImportUrl(filePath, name = path.basename(filePath)) {
+  return 'bambu-connect://import-file?path=' + encodeURIComponent(path.resolve(filePath))
+    + '&name=' + encodeURIComponent(name)
+    + '&version=1.0.0';
+}
+
+export async function sendSlicedFile({
+  channel,
+  filePath,
+  name,
+  printerId,
+  plate,
+  openImpl = openConnectUrl,
+  bambuddy,
+  env = process.env,
+}) {
+  if (channel !== 'connect' && channel !== 'bambuddy') {
+    return { ok: false, status: 'failed', label: '发单通道未配置', opened: false, message: '发单通道未配置，不能改用演示计时。' };
+  }
+  let fileStat = null;
+  try {
+    fileStat = await stat(filePath);
+  } catch {
+    fileStat = null;
+  }
+  if (!fileStat?.isFile() || fileStat.size === 0) {
+    return { ok: false, status: 'failed', label: '切片产物不存在', opened: false, message: '找不到已切片文件，没有发单。' };
+  }
+  const fileName = typeof name === 'string' && name.trim() ? name.trim() : path.basename(filePath);
+  if (channel === 'connect') {
+    const url = connectImportUrl(filePath, fileName);
+    await openImpl(url);
+    return {
+      ok: true,
+      status: 'handed_to_connect',
+      label: '已交给 Bambu Connect',
+      opened: true,
+      link: url,
+      message: CONNECT_MESSAGE,
+    };
+  }
+  const client = bambuddy ?? (env.BAMBUDDY_URL && env.BAMBUDDY_API_KEY
+    ? createBambuddy({ baseUrl: env.BAMBUDDY_URL, apiKey: env.BAMBUDDY_API_KEY })
+    : null);
+  if (!client) {
+    return { ok: false, status: 'failed', label: '局域网通道未配置', opened: false, message: '局域网通道未配置，没有发单。' };
+  }
+  if (printerId == null || plate == null) {
+    return { ok: false, status: 'failed', label: '局域网通道未配置目标打印机', opened: false, message: '局域网发单需要打印机和打印盘，没有发单。' };
+  }
+  try {
+    const uploaded = await client.uploadFile({ path: path.resolve(filePath), name: fileName });
+    const queued = await client.enqueue({ fileId: uploaded.id, printerId, plate });
+    if (!queued?.id) {
+      return {
+        ok: false,
+        status: 'unknown',
+        label: '发单结果未确认',
+        opened: false,
+        message: '未能确认 Bambuddy 队列标识，请在 Bambuddy 队列核对本次发单。',
+      };
+    }
+    return {
+      ok: true,
+      status: 'queued',
+      label: '已进入局域网队列',
+      opened: false,
+      upstreamId: String(queued.id),
+      fileId: uploaded.id == null ? undefined : String(uploaded.id),
+      plate: queued.plate,
+      message: '已进入局域网队列，等待打印机确认开印。',
+    };
+  } catch (error) {
+    if (error.uncertain) {
+      return {
+        ok: false,
+        status: 'unknown',
+        label: '发单结果未确认',
+        opened: false,
+        message: error.message || '发单结果未确认。请在 Bambuddy 队列中核对该任务后再操作。',
+      };
+    }
+    return {
+      ok: false,
+      status: 'failed',
+      label: error.message || '局域网发单失败',
+      opened: false,
+      message: error.message || '局域网发单失败。',
+    };
+  }
+}
+
+export function openConnectUrl(url) {
+  if (process.env.CXPRINT_OPEN_LOG) {
+    return import('node:fs').then(({ writeFileSync }) => {
+      writeFileSync(process.env.CXPRINT_OPEN_LOG, url);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error('无法打开 Bambu Connect。'));
+    });
+  });
+}
