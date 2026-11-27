@@ -29,6 +29,20 @@ export function compareProjectSettings(source, sliced, options = {}) {
     }
   }
 
+  if (options.expectSliceOutput && Number.isInteger(plate) && plate >= 1) {
+    if (!slicedInfo.gcodePlates.has(plate)) {
+      differences.push({ field: 'gcode', reason: 'missing', side: 'sliced', expected: plate });
+    } else if (slicedInfo.gcodePlates.size !== 1) {
+      differences.push({ field: 'gcode', reason: 'mismatch', expected: [plate], actual: [...slicedInfo.gcodePlates] });
+    }
+    if (!slicedInfo.thumbnails.has(plate)) {
+      differences.push({ field: 'thumbnail', reason: 'missing', side: 'sliced', expected: plate });
+    }
+    if (!(slicedInfo.predictions.get(plate) > 0)) {
+      differences.push({ field: 'estimate', reason: 'missing', side: 'sliced', expected: plate });
+    }
+  }
+
   const ok = differences.length === 0;
   return { ok, differences, conclusion: ok ? '一致' : conclusionFor(differences) };
 }
@@ -42,6 +56,7 @@ function compareValue(differences, field, expected, actual) {
 function conclusionFor(differences) {
   const labels = {
     project_settings: '项目设置', printer_model: '机型', nozzle: '喷嘴', process: '工艺', plate: '打印盘',
+    gcode: '所选盘的 G-code', thumbnail: '缩略图', estimate: '预计时间',
   };
   const parts = differences.map((item) => {
     const label = labels[item.field] || item.field;
@@ -63,9 +78,15 @@ function readProject(bytes) {
   const entries = readDirectory(bytes);
   const settings = readSettings(bytes, entries.get('metadata/project_settings.config'));
   const plates = new Set();
-  for (const name of entries.keys()) {
+  const thumbnails = new Set();
+  const gcodePlates = new Set();
+  for (const [name, entry] of entries) {
     const match = /^metadata\/(?:plate|plate_no_light)_(\d+)\.(?:json|png|gcode)$/.exec(name);
     if (match && Number(match[1]) > 0) plates.add(Number(match[1]));
+    const thumbnail = /^metadata\/(?:plate|plate_no_light)_(\d+)\.png$/.exec(name);
+    if (thumbnail && Number(thumbnail[1]) > 0) thumbnails.add(Number(thumbnail[1]));
+    const gcode = /^metadata\/plate_(\d+)\.gcode$/.exec(name);
+    if (gcode && entry.unpacked > 0 && entry.packed > 0 && !entry.encrypted) gcodePlates.add(Number(gcode[1]));
   }
   collectPlateKey(bytes, entries, 'metadata/model_settings.config', 'plater_id', plates);
   collectPlateKey(bytes, entries, 'metadata/slice_info.config', 'index', plates);
@@ -75,7 +96,21 @@ function readProject(bytes) {
     nozzle: nozzleSetting(settings),
     process: textSetting(settings, 'print_settings_id'),
     plates,
+    thumbnails,
+    gcodePlates,
+    predictions: readPredictions(readEntry(bytes, entries.get('metadata/slice_info.config'))),
   };
+}
+
+function readPredictions(raw) {
+  const predictions = new Map();
+  if (!raw) return predictions;
+  for (const block of raw.toString('utf8').split(/<plate\b/i).slice(1)) {
+    const index = block.match(/key=["']index["']\s+value=["'](\d+)["']/);
+    const prediction = block.match(/key=["']prediction["']\s+value=["'](\d+)["']/);
+    if (index && prediction && Number(prediction[1]) > 0) predictions.set(Number(index[1]), Number(prediction[1]));
+  }
+  return predictions;
 }
 
 function collectPlateKey(bytes, entries, name, key, plates) {

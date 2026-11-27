@@ -46,7 +46,12 @@ export async function sendSlicedFile({
   const fileName = typeof name === 'string' && name.trim() ? name.trim() : path.basename(filePath);
   if (channel === 'connect') {
     const url = connectImportUrl(filePath, fileName);
-    await openImpl(url);
+    try {
+      await openImpl(url);
+    } catch (error) {
+      if (error.statusCode !== 503) throw error;
+      return { ok: false, status: 'failed', label: '无法打开 Bambu Connect', opened: false, message: error.message };
+    }
     return {
       ok: true,
       status: 'handed_to_connect',
@@ -56,7 +61,7 @@ export async function sendSlicedFile({
       message: CONNECT_MESSAGE,
     };
   }
-  const client = bambuddy ?? (env.BAMBUDDY_URL && env.BAMBUDDY_API_KEY
+  const client = bambuddy ?? (env.BAMBUDDY_URL
     ? createBambuddy({ baseUrl: env.BAMBUDDY_URL, apiKey: env.BAMBUDDY_API_KEY })
     : null);
   if (!client) {
@@ -113,15 +118,34 @@ export function openConnectUrl(url) {
       writeFileSync(process.env.CXPRINT_OPEN_LOG, url);
     });
   }
+  if (process.platform !== 'win32') {
+    throw connectUnavailable('当前发送入口需要在 Windows 上打开 Bambu Connect。切片产物已保留。');
+  }
+  // Pass the URI as data so Windows does not interpret its query separators.
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$uri = $env:CXPRINT_CONNECT_IMPORT_URI',
+    'if (-not (Test-Path -LiteralPath "Registry::HKEY_CLASSES_ROOT\\bambu-connect\\shell\\open\\command")) { exit 3 }',
+    '$launch = New-Object System.Diagnostics.ProcessStartInfo',
+    '$launch.FileName = $uri',
+    '$launch.UseShellExecute = $true',
+    '[void][System.Diagnostics.Process]::Start($launch)',
+  ].join('\n');
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url], {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, CXPRINT_CONNECT_IMPORT_URI: url },
       windowsHide: true,
       stdio: 'ignore',
     });
     child.once('error', reject);
     child.once('exit', (code) => {
       if (code === 0) resolve();
+      else if (code === 3) reject(connectUnavailable('本机没有注册 Bambu Connect。切片产物已保留，可在 Bambu Studio 中打开，或安装 Bambu Connect 后重新提交。'));
       else reject(new Error('无法打开 Bambu Connect。'));
     });
   });
+}
+
+function connectUnavailable(message) {
+  return Object.assign(new Error(message), { statusCode: 503 });
 }

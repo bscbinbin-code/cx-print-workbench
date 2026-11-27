@@ -1,3 +1,5 @@
+> 这是 2026-11-26 的旧记录，当时准备用 Bambuddy 做切片和发单。当前路径见 [README](../README.md)：页面提交后由 Bambu Studio 命令行切片，再把切好的文件交给 Bambu Connect。
+
 # 开发与诊断
 
 先读 [AGENTS.md](../AGENTS.md)、[产品目标](goals.md)及[现场验证](field-validation.md)。基础版的模拟启动和实机环境见[启动与实机验收](quickstart.md)。

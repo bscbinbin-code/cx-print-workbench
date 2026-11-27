@@ -154,7 +154,7 @@ export async function runPrecheck({
   }
   let compared;
   try {
-    compared = compareProjectSettings(inputPath, slice.outputPath, { plate });
+    compared = compareProjectSettings(inputPath, slice.outputPath, { plate, expectSliceOutput: true });
   } catch (error) {
     draft.firstFailure = '核对';
     draft.outputPath = slice.outputPath;
@@ -178,11 +178,11 @@ export async function runPrecheck({
     exitCode: slice.exitCode,
     verification: compared.conclusion,
   }));
-  draft.printer = '尚未开印。预检通过只说明切片产物保留了原设置。';
+  draft.printer = '预检已核对机型、喷嘴、工艺预设、打印盘、缩略图和预计时间。尚未开印。';
   return finish(workspace, draft, 0);
 }
 
-export async function runSend({ workspace, env = process.env, openImpl } = {}) {
+export async function runSend({ workspace, printerId, env = process.env, openImpl, bambuddy } = {}) {
   const version = repositoryVersion();
   const channel = selectedChannel(env);
   let record = null;
@@ -230,9 +230,18 @@ export async function runSend({ workspace, env = process.env, openImpl } = {}) {
     draft.printer = '尚未开印。发单通道未配置。';
     return finish(workspace, draft, 1);
   }
+  if (channel === 'bambuddy' && (!/^\d+$/.test(String(printerId)) ||
+      !Number.isSafeInteger(Number(printerId)) || Number(printerId) < 1)) {
+    draft.firstFailure = '目标打印机';
+    draft.dispatchStatus = '失败';
+    draft.printer = '请用 --printer-id 指定 Bambuddy 中的打印机 ID。未发单。';
+    return finish(workspace, draft, 1);
+  }
   let sent;
   try {
-    sent = await sendSlicedFile({ channel, filePath: record.outputPath, openImpl, env });
+    sent = await sendSlicedFile({
+      channel, filePath: record.outputPath, printerId, plate: record.plate, openImpl, bambuddy, env,
+    });
   } catch (error) {
     draft.firstFailure = '发单';
     draft.dispatchStatus = '失败';

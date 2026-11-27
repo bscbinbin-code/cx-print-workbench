@@ -1,3 +1,5 @@
+> 这是 2026-11-26 的旧记录。Bambuddy 现在只是显式打开的第三条备选，不是页面的默认切片方式。当前路径见 [README](../README.md)。
+
 # Bambuddy 扩展原则
 
 使用[记录的现场版本](pinned-bambuddy.md)和[实机用例](field-validation.md)先证明文件切片、指定设备发单与状态能力。

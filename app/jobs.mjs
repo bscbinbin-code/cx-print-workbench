@@ -1,3 +1,5 @@
+import { compareProjectSettings } from './compare-settings.mjs';
+
 const ACTIVE = new Set(['queued', 'slicing', 'handing_off', 'uploading', 'waiting_for_start', 'printing', 'paused', 'unknown']);
 const FINAL = new Set(['completed', 'failed', 'cancelled']);
 const RECHECK_AFTER_ETA = 5 * 60 * 1000;
@@ -8,7 +10,7 @@ export function problem(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function createJobRunner({ store, device, dispatch = null, pollMs, mode, channel = mode }) {
+export function createJobRunner({ store, device, dispatch = null, pollMs, mode, channel = mode, sliceFile }) {
   const inflight = new Set();
   const nextPoll = new Map();
   const now = () => new Date().toISOString();
@@ -37,60 +39,53 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
     }
   }
 
-  async function run(job, printer) {
-    if (mode !== 'demo') {
-      await runDispatch(job);
-      return;
-    }
-    let submitting = false;
-    try {
-      change(job.id, { state: 'slicing', message: '使用原始 3MF 设置切片。' });
-      const source = await device.uploadFile({ path: store.originalPath(job.fileId), name: job.fileName });
-      const slice = await device.startSlice({ fileId: source.id, plate: job.plate, printer });
-      const outcome = slice.fileId ? slice : await waitForSlice(slice.id);
-      if (!outcome.fileId) throw new Error('切片完成，但后台没有返回可用文件。');
-
-      change(job.id, {
-        state: 'uploading',
-        etaSeconds: remainingSeconds(outcome.etaSeconds),
-        message: '切片完成，正在提交到指定设备。',
-      });
-      submitting = true;
-      const upstream = await device.enqueue({ fileId: outcome.fileId, printerId: job.printerId, plate: job.plate });
-      if (!upstream.id) throw new Error('后台未返回队列编号，请先查看设备任务。');
-      change(job.id, {
-        upstreamId: String(upstream.id),
-        upstreamFileId: String(outcome.fileId),
-        upstreamPlate: upstream.plate ?? job.plate,
-        state: 'waiting_for_start',
-        message: '已进入设备队列，等待打印机确认开印。',
-      });
-    } catch (error) {
-      const uncertain = submitting && (error.uncertain ?? (!error.statusCode || error.statusCode >= 500));
-      change(job.id, {
-        state: uncertain ? 'unknown' : 'failed',
-        message: uncertain
-          ? '发单结果待确认。请先到 Bambuddy 核实该设备的任务。'
-          : error.message || '任务执行失败。',
-      });
-    }
-  }
-
-  async function runDispatch(job) {
+  async function run(job) {
     let sending = false;
     try {
       if (!dispatch) {
         change(job.id, { state: 'failed', message: '发单通道未配置，没有改用演示计时。' });
         return;
       }
+      if (typeof sliceFile !== 'function') {
+        change(job.id, { state: 'failed', message: '没有配置 Bambu Studio 命令行，没有切片，也没有发单。' });
+        return;
+      }
+      change(job.id, { state: 'slicing', message: '正在用原始 3MF 里的参数调用 Bambu Studio。' });
+      const inputPath = store.originalPath(job.fileId);
+      const outputName = 'sliced.gcode.3mf';
+      const sliced = await sliceFile({
+        inputPath,
+        plate: job.plate,
+        outputDir: store.sliceDir(job.id),
+        outputName,
+      });
+      if (!sliced?.ok || !sliced.outputPath) {
+        change(job.id, { state: 'failed', message: sliced?.message || '切片失败，没有发单。' });
+        return;
+      }
+      let compared;
+      try {
+        compared = compareProjectSettings(inputPath, sliced.outputPath, {
+          plate: job.plate,
+          expectSliceOutput: true,
+        });
+      } catch (error) {
+        change(job.id, { state: 'failed', message: '切片结果无法核对，没有发单。' + (error.message || '') });
+        return;
+      }
+      if (!compared.ok) {
+        change(job.id, { state: 'failed', message: '切片结果与原设置不一致，没有发单。' + compared.conclusion });
+        return;
+      }
       change(job.id, {
         state: channel === 'connect' ? 'handing_off' : 'uploading',
-        message: channel === 'connect' ? '正在打开 Bambu Connect。' : '正在把已切片文件送入局域网队列。',
+        sliceVerified: true,
+        message: channel === 'connect' ? '切片已核对，正在打开 Bambu Connect。' : '切片已核对，正在把文件送入局域网队列。',
       });
       sending = true;
       const result = await dispatch.send({
-        path: store.originalPath(job.fileId),
-        name: job.fileName,
+        path: sliced.outputPath,
+        name: slicedName(job.fileName),
         printerId: job.printerId,
         plate: job.plate,
       });
@@ -128,18 +123,6 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
           : error.message || '任务执行失败。',
       });
     }
-  }
-
-  async function waitForSlice(id) {
-    if (!id) throw new Error('后台未返回切片任务编号。');
-    const stopAt = Date.now() + 30 * 60 * 1000;
-    while (Date.now() < stopAt) {
-      const status = await device.getSlice(id);
-      if (status.state === 'completed') return status;
-      if (status.state === 'failed') throw new Error(status.message || '后台切片失败。');
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-    }
-    throw new Error('等待切片超时，请在 Bambuddy 查看切片记录。');
   }
 
   async function refresh(job) {
@@ -195,6 +178,11 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
     },
     run,
   };
+}
+
+function slicedName(fileName) {
+  const base = String(fileName || 'model.3mf').replace(/\.3mf$/i, '');
+  return base + '.gcode.3mf';
 }
 
 function remainingSeconds(value) {

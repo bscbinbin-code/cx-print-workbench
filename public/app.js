@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 const statuses = {
   idle: ['空闲', 'good'],
   ready: ['就绪', 'good'],
+  configured: ['已登记 · 状态未读取', 'alert'],
   available: ['可用', 'good'],
   online: ['在线，待确认', 'alert'],
   offline: ['离线', 'error'],
@@ -29,7 +30,7 @@ const statuses = {
   unknown: ['状态待确认', 'alert'],
 };
 const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped', 'handed_to_connect']);
-const readyToPrint = (printer) => toKey(printer?.state) === 'idle';
+const readyToPrint = (printer) => toKey(printer?.state) === (dashboard.channel === 'connect' ? 'configured' : 'idle');
 
 let dashboard = { mode: null, connectionError: null, models: [], printers: [], jobs: [] };
 let connectionFailure = '';
@@ -320,6 +321,12 @@ function createJobRows(jobs) {
         row.append(line);
       }
       const meta = node('div', 'job-extra');
+      if (job.sliceVerified) {
+        const artifact = node('a', '', '下载切片文件');
+        artifact.href = getPath('jobs', job.id, 'slice');
+        artifact.download = 'sliced.gcode.3mf';
+        meta.append(artifact);
+      }
       if (Number.isFinite(job.etaSeconds) && job.etaSeconds > 0 && !finalStates.has(toKey(job.state))) {
         meta.append(node('span', '', '预计 ' + formatEta(job.etaSeconds)));
       }
@@ -590,7 +597,10 @@ function openPrint(modelId) {
   let requestId = '';
   let requestPrinterId = '';
   const form = node('form', 'form');
-  form.append(node('p', 'muted', '仅空闲设备可提交新任务。'), choices, confirmField, formActions('确认并提交'));
+  const submitHint = dashboard.channel === 'connect'
+    ? '这里的设备用于匹配 3MF。切片后需在 Bambu Connect 核对并选择同一台实体设备。'
+    : '仅空闲设备可提交新任务。';
+  form.append(node('p', 'muted', submitHint), choices, confirmField, formActions('确认并提交'));
   const submit = form.querySelector('[type="submit"]');
   if (firstAvailable) firstAvailable.checked = true;
   else {

@@ -11,7 +11,8 @@ const MODEL = [
   '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>',
 ].join('');
 
-export function project3mf({ settings, plates = [1], sliceIndexes = [] }) {
+export function project3mf({ settings, plates = [1], sliceIndexes = [], predictions = null, thumbnail = null,
+  gcodePlates = Object.keys(predictions ?? {}) }) {
   const plateXml = plates.map((plate) => '<plate><metadata key="plater_id" value="' + plate + '"/></plate>').join('');
   const entries = [
     ['[Content_Types].xml',
@@ -24,7 +25,16 @@ export function project3mf({ settings, plates = [1], sliceIndexes = [] }) {
   entries.push(['Metadata/model_settings.config',
     '<?xml version="1.0" encoding="UTF-8"?><config>' + plateXml + '</config>']);
   for (const plate of plates) entries.push(['Metadata/plate_' + plate + '.json', '{}']);
-  if (sliceIndexes.length) {
+  if (thumbnail) {
+    for (const plate of plates) entries.push(['Metadata/plate_' + plate + '.png', thumbnail]);
+  }
+  for (const plate of gcodePlates) entries.push(['Metadata/plate_' + plate + '.gcode', '; test fixture']);
+  if (predictions && Object.keys(predictions).length) {
+    const sliceXml = Object.entries(predictions).map(([plate, seconds]) =>
+      '<plate><metadata key="index" value="' + plate + '"/><metadata key="prediction" value="' + seconds + '"/></plate>').join('');
+    entries.push(['Metadata/slice_info.config',
+      '<?xml version="1.0" encoding="UTF-8"?><config>' + sliceXml + '</config>']);
+  } else if (sliceIndexes.length) {
     const sliceXml = sliceIndexes.map((plate) => '<plate><metadata key="index" value="' + plate + '"/></plate>').join('');
     entries.push(['Metadata/slice_info.config',
       '<?xml version="1.0" encoding="UTF-8"?><config>' + sliceXml + '</config>']);

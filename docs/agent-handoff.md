@@ -1,34 +1,102 @@
-# Agent 接手文档
+# Agent 交接
 
-## 当前交付
+写于 2026-11-27。新 Agent 不依赖上一轮聊天。先读本文件，再读 [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md)。产品范围以 [docs/goals.md](goals.md) 为准。
 
-版本 `0.2.0-alpha.1`，分支 `feature/desktop-print-workflow`，当前改动位于本地工作区。先读 [AGENTS.md](../AGENTS.md)、[首版目标](goals.md)和[实机启动指南](quickstart.md)。保留工作区里已经完成的代码与旧实测记录。
+本文件描述工作区里的未提交改动。GitHub 上的 `main` 仍是 `511fd01`，那里的页面提交还不切片。当前实测与现场缺口见 [PROJECT_CONTEXT.md](../PROJECT_CONTEXT.md)。
 
-| 功能 | 当前状态 |
+## 要做成的事
+
+人在本地页面选好模型和打印机，确认空盘后提交。后台自己完成后面的事，人不用再打开切片软件，也不用再选一次打印机。
+
+当前计划只有四段，来源是上级目录的可行性稿 `output/pdf/DDY Intelligent UI 技术可行性方案.pdf`：
+
+1. 页面选模型和打印机。后台按这台机器找到对应的原始 3MF。
+2. 调用本机 Bambu Studio 命令行。参数只用文件里已经保存的机型、耗材和工艺，导出切片文件。通过标准：官方软件能导入，机型、工艺、缩略图和预计时间对得上。
+3. 把切好的文件交给 Bambu Connect。看官方窗口是否还要人选择打印机并点击发送。若仍要点击，这一步记为半自动，不能写成打印机已经自己开印。
+4. 打印机自己开始打，网页读回这一次任务。
+
+官方命令行只负责切片，不负责上传和开印。局域网 Bambuddy 是第三条备选，可能要关掉云连接。只有 `.env` 里 `CXPRINT_CHANNEL=bambuddy` 才使用。
+
+## 四段现在各到哪
+
+| 段 | 状态 |
 | --- | --- |
-| 本地单页 | 已实现模型卡片、导入、命名、删除集合、移动文件、打印机配置、文件及打印盘关联、选机确认和任务状态。源 3MF 字节保留。浏览器演练通过。 |
-| 后台任务 | 已实现匹配、作业持久化、提交去重、切片与设备队列集成、等待真实开印、状态回读及异常展示。模拟实机接口通过。演示计时已停用，不能当作这些步骤已经完成。 |
-| Bambuddy 现场能力 | v1.3.2 接入已实现。已测试内嵌预设标记、目标物理打印机与打印盘对应、实际开印判断和不明回执停止重复提交。目标设备仍缺原参数切片与真实开印证据。 |
-| 后续功能 | 完工摄像头、QQ 主动通知、云端自动开印和异地访问尚未实现。QQ 后移。 |
+| 1. 选模型和打印机 | 页面可以导入、归组、绑定、确认空盘和提交。地址是 `http://127.0.0.1:4173`。 |
+| 2. 自动切片 | 工作区里，页面提交会调用 `CXPRINT_SLICER`。失败或核对失败则任务失败，不发单。`npm test` 38 项用假切片程序通过。本机另已对已导入的真实项目第 1 盘完成独立预检，产物 7,593,914 字节，通过网页同款核对。网页到实机尚待验证。 |
+| 3. 交给 Connect | 本机未注册 Connect 协议。实测网页任务切片成功，发送阶段提示缺少 Connect，任务里可以下载已核对的产物。官方客户端仍需现场发送。 |
+| 4. 自己开印并回读 | 显式选择 Bambuddy 时已有定向入队和同单回读，两台同型号设备通过替身测试。实际切片产物已被本机 Bambuddy 文件库识别为 X2D 单盘切片。实体打印机开印和完成待现场验证。 |
 
-应用和测试使用 Node.js 24。默认 `npm start` 启动验证模式。演示已停用。实机也可以 `npm run start:live` 启动，按 [实机启动指南](quickstart.md) 配置 Bambuddy、切片服务及一台试验设备。
+摄像头、QQ、循环打印、异地访问、页内暂停或取消、AMS 槽位映射，都不在这四段里。
 
-## 代码入口
+## 页面提交实际做什么
 
-- [单页前端](../public/app.js) 与 [本地 HTTP 服务](../app/server.mjs)。
-- [任务编排与回读](../app/jobs.mjs)、[Bambuddy 接入](../app/bambuddy.mjs)。
-- [3MF 解析](../app/three-mf.mjs)只读取文件目录、打印盘与缩略图。[本地存储](../app/store.mjs)保存模型、映射和任务记录，原文件在各模式数据目录的 `originals` 中。
-- [演示端到端测试](../test/demo.test.mjs)、[模拟实机接口测试](../test/live.test.mjs)及[适配器测试](../app/bambuddy.test.mjs)。从根目录运行 `npm run check` 和 `npm test`。
+`app/server.mjs` 收到提交后，`app/jobs.mjs` 按这个顺序运行：
 
-## 接手后先做什么
+1. 用 `store.originalPath` 找到绑定的原始 3MF。
+2. `app/studio-slicer.mjs` 调用 `CXPRINT_SLICER`。参数只有 `--slice`、`--export-3mf sliced.gcode.3mf`、`--outputdir`、`--debug 2` 和原文件。禁止 `--load-settings`、`--load-filaments`、`--uptodate`。
+3. `app/compare-settings.mjs` 核对机型、喷嘴、工艺、打印盘。产物还要有该盘缩略图和大于 0 的预计时间。对不上就停止。
+4. 通过后，`app/send-channel.mjs` 用 `bambu-connect://import-file` 打开 Bambu Connect，送入的是切好的文件。
 
-1. 从[现场验收表](field-validation.md)开始。由现场所有者确认空盘与可试打条件，用预切片文件证明指定打印机能开印，并记录机型、固件、网络模式和软件版本。
-2. 再输入有非默认参数的项目 3MF，检查切片服务健康，观察切片结果和原设定是否一致。由网页提交一次，核对打印机真实开印及同一任务的终态。
-3. 将首个失败步骤、实际结果和脱敏证据回填[进度](dispatch.md)或原 Issue。先修复实机暴露的首个问题，再讨论前端细化和摄像头。QQ 之后单独安排。
+产物目录是数据目录下的 `slices/<任务 id>/`。`data/` 被 git 忽略。
 
-## 需要现场留意
+没有配置 `CXPRINT_SLICER` 时，页面仍能导入和绑定。提交后任务失败，文案是没有切片、也没有发单。
 
-- 当前实机路径以 Bambuddy 局域网控制为基准。设备待清盘、离线、队列待审核或切片服务缺预设时，检查对应的上游配置。
-- 第一轮建议使用单盘短时样件。多色任务的 AMS 槽位、复杂机型的配置及其默认保护需要现场对照。
-- 如果发单回执不明确，页面保留待确认状态并阻止向同一设备重复提交。当前没有页面内的人工解除入口。请先在 Bambuddy 队列和实机屏幕核实。
-- 保留独立前端和上游之间的 API 边界。改动前先判断问题在应用、切片服务、Bambuddy 还是目标设备。
+## 这台机器
+
+- 系统是 Windows。仓库在 `E:\Project\CODEX\CX Project\cx-print-workbench`。
+- Bambu Studio `02.09.02.62`，路径 `F:\bambustudio\Bambu Studio\bambu-studio.exe`。
+- 本地 `.env` 已设置 `CXPRINT_SLICER=F:/bambustudio/Bambu Studio/bambu-studio.exe`。`.env` 不进 git。
+- 这台开发机没有拿打印机做过开印。
+- 仓库样例 `field/samples/short-single-plate.3mf` 不是 Studio 保存的项目。对本机 Studio 的一次调用退出码是 `-6`，原因是 `The input model file to the slicer can not be parsed`。不要再拿它证明切片成功。
+- 旧演示数据目录里有已成功切片的私人模型。现场包需另配可分享的短时单盘样件。
+
+## 仓库里容易看错的东西
+
+11 月 26 日的记录准备用 Bambuddy 后台切片服务发单。那是旧计划。这些文件开头已标明，不要把它们当成当前路径：
+
+- `documents.md`
+- `docs/development.md`
+- `docs/adapt-bambuddy.md`
+- `docs/pinned-bambuddy.md`
+- `docs/evidence/windows.md`
+
+`legacy/` 是更早的循环打印和 QQ 查询。`app/bambuddy.mjs` 仍保留，只服务显式启用的局域网备选。默认启动不调用它来切片。
+
+`--demo`、`DDY_MODE=demo` 和 `start-demo.cmd` 会直接退出。不要用等待或时钟把任务标成切片中、打印中或已完成。
+
+GitHub 仓库名是 `cx-print-workbench`，地址 `https://github.com/bscbinbin-code/cx-print-workbench`。本机目录名为 `cx-print-workbench`。6 个旧 issue 已关闭，关闭只表示当时的代码进了 `511fd01`，不表示四段已经做成。
+
+## 下一任先做的一件事
+
+使用和现场设备匹配的、由 Bambu Studio 保存的短时单盘 3MF，按 [启动与实机测试指南](quickstart.md) 选择对应的送印通道。启动网页：
+
+```powershell
+npm start
+```
+
+打开 `http://127.0.0.1:4173`，导入该文件，绑定打印机和盘号，确认空盘后提交。看三件事：
+
+1. 页面是否先进入切片中。
+2. `data/live/slices/` 里是否出现非空的 `sliced.gcode.3mf`。
+3. 用 Bambu Studio 打开这份产物，机型、工艺、缩略图和预计时间是否对得上。
+
+任一步失败，就停在失败原因上，不要接着做 Connect 点击或局域网发单。三步都通过之后，才观察 Connect 窗口是否还要人选择打印机并点击发送。
+
+## 验证
+
+在仓库根目录：
+
+```powershell
+npm.cmd run check
+npm.cmd test
+```
+
+2026-11-27 这次改动后，`npm test` 为 38 项通过。其中切片用的是 `test/fake-slicer.mjs`。假程序通过不能写成 Studio 已经切出文件，也不能写成打印机已经开印。
+
+## 不要做
+
+- 不要把页面提交改回直接发送原始 3MF。
+- 不要把 Bambuddy 切片 API 恢复成默认路径。
+- 不要用 `--demo` 或计时器填上第 4 段。
+- 不要把访问码、序列号、内网地址、API 密钥或用户的模型文件写进仓库。
+- 没有用户明确要求时，不要提交，不要推送。当前改动都还在工作区。

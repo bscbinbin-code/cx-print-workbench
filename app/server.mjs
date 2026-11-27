@@ -1,8 +1,10 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, writeSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { basename, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
@@ -10,6 +12,7 @@ import { demoDisabledMessage } from './demo.mjs';
 import { createBambuddy } from './bambuddy.mjs';
 import { selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
+import { createStudioSlice } from './studio-slicer.mjs';
 
 const demoDisabled = process.argv.includes('--demo')
   || (process.env.DDY_MODE === 'demo' && !process.argv.includes('--live'));
@@ -75,7 +78,10 @@ if (channel === 'connect') {
   writeSync(2, '发单通道未配置，不能改用演示计时。\n');
   process.exit(1);
 }
-const runner = createJobRunner({ store, device, dispatch, pollMs, mode, channel });
+const runner = createJobRunner({
+  store, device, dispatch, pollMs, mode, channel,
+  sliceFile: createStudioSlice(process.env.CXPRINT_SLICER),
+});
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -105,6 +111,23 @@ const server = http.createServer(async (request, response) => {
     if (method === 'GET' && path === '/api/health') return json(response, 200, { mode, channel });
     if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
     if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
+    const sliceRoute = /^\/api\/jobs\/([\w-]+)\/slice$/.exec(path);
+    if (method === 'GET' && sliceRoute) {
+      const job = store.get().jobs.find((item) => item.id === sliceRoute[1] && item.sliceVerified);
+      if (!job) throw problem(404, '没有可下载的已核对切片文件。');
+      const artifact = join(store.sliceDir(job.id), 'sliced.gcode.3mf');
+      const file = await open(artifact).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        throw problem(404, '切片文件已不存在。');
+      });
+      response.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="sliced.gcode.3mf"',
+        'Cache-Control': 'no-store',
+      });
+      await pipeline(file.createReadStream(), response).catch(() => response.destroy());
+      return;
+    }
 
     if (method === 'POST' && path === '/api/models') {
       const input = await readJson(request);
@@ -289,16 +312,15 @@ async function submitJob(request, response) {
     if (state.jobs.some((job) => job.printerId === printerId && isActiveJob(job))) {
       throw problem(409, '这台打印机已有进行中或待确认的任务，请先查看任务状态。');
     }
-    if (printer.state !== 'idle') throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
+    const requiredState = channel === 'connect' ? 'configured' : 'idle';
+    if (printer.state !== requiredState) throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
 
     const timestamp = new Date().toISOString();
     const job = {
       id: randomUUID(), requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
       fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
       progress: null, etaSeconds: null,
-      message: channel === 'connect'
-        ? '任务已创建，准备交给 Bambu Connect。尚未确认开印。'
-        : '任务已创建，准备发送已切片文件。',
+      message: '任务已创建，准备按原始 3MF 里的参数切片。',
       createdAt: timestamp, updatedAt: timestamp, startedAt: null, expectedAt: null,
     };
     state.jobs.push(job);
@@ -327,17 +349,17 @@ function getModel(state, id) {
 function createConnectPrinters(store) {
   return {
     async listPrinters() {
-      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'idle' }));
+      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'configured' }));
     },
     async savePrinter(input, id) {
       return store.update((state) => {
         state.connectPrinters ??= [];
         const existing = state.connectPrinters.find((printer) => printer.id === id);
         if (id && !existing) throw problem(404, '找不到该打印机。');
-        const printer = { id: id ?? randomUUID(), name: input.name, model: input.model, state: 'idle' };
+        const printer = { id: id ?? randomUUID(), name: input.name, model: input.model };
         if (existing) Object.assign(existing, printer);
         else state.connectPrinters.push(printer);
-        return printer;
+        return { ...printer, state: 'configured' };
       });
     },
   };

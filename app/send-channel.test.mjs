@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createJobRunner } from './jobs.mjs';
 import { connectImportUrl, selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { createStore } from './store.mjs';
+import { project3mf, sampleSettings } from '../test/project-3mf.mjs';
+import { thumbnail } from '../test/helpers.mjs';
+
+const printable = project3mf({
+  settings: sampleSettings,
+  plates: [1],
+  predictions: { 1: 95 },
+  thumbnail,
+});
+
+async function copySlice({ inputPath, outputDir, outputName }) {
+  await mkdir(outputDir, { recursive: true });
+  const outputPath = path.join(outputDir, outputName);
+  await copyFile(inputPath, outputPath);
+  return { ok: true, outputPath };
+}
 
 async function slicedFile(dir, name = '板 件#1&.gcode.3mf') {
   const filePath = path.join(dir, 'stored.gcode.3mf');
@@ -66,8 +82,8 @@ test('Connect handoff stays out of printing and completed', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'cx-handoff-'));
   try {
     const store = createStore(path.join(dir, 'data'));
-    const name = '支架 #1.gcode.3mf';
-    await writeFile(store.originalPath('file-1'), Buffer.from('gcode'));
+    const name = '支架 #1.3mf';
+    await writeFile(store.originalPath('file-1'), printable);
     store.update((state) => {
       state.jobs.push({
         id: 'job-1', fileId: 'file-1', fileName: name, printerId: 'p', plate: 1,
@@ -75,12 +91,14 @@ test('Connect handoff stays out of printing and completed', async () => {
       });
     });
     const opened = [];
+    const sentPaths = [];
     let polls = 0;
     const runner = createJobRunner({
       store,
       device: { async getJob() { polls += 1; return { state: 'printing', progress: 80 }; } },
       dispatch: {
         async send(input) {
+          sentPaths.push(input.path);
           return sendSlicedFile({
             channel: 'connect',
             filePath: input.path,
@@ -92,6 +110,7 @@ test('Connect handoff stays out of printing and completed', async () => {
       pollMs: 50,
       mode: 'live',
       channel: 'connect',
+      sliceFile: copySlice,
     });
     await runner.run(store.get().jobs[0]);
     const job = store.get().jobs[0];
@@ -100,8 +119,29 @@ test('Connect handoff stays out of printing and completed', async () => {
     assert.notEqual(job.state, 'completed');
     assert.equal(job.progress, null);
     assert.match(job.message, /尚未确认开印/);
-    assert.equal(opened[0].includes(encodeURIComponent(name)), true);
+    assert.equal(opened[0].includes(encodeURIComponent('支架 #1.gcode.3mf')), true);
+    assert.equal(sentPaths[0].endsWith(path.join('slices', 'job-1', 'sliced.gcode.3mf')), true);
     assert.equal(polls, 0);
+    const blocked = [];
+    const failing = createJobRunner({
+      store,
+      device: {},
+      dispatch: { async send() { blocked.push('sent'); } },
+      pollMs: 50,
+      mode: 'live',
+      channel: 'connect',
+      sliceFile: async () => ({ ok: false, message: '切片失败，没有发单。样例无法解析' }),
+    });
+    store.update((state) => {
+      state.jobs.push({
+        id: 'job-2', fileId: 'file-1', fileName: name, printerId: 'p', plate: 1,
+        state: 'queued', progress: null, message: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      });
+    });
+    await failing.run(store.get().jobs[1]);
+    assert.equal(store.get().jobs[1].state, 'failed');
+    assert.match(store.get().jobs[1].message, /没有发单/);
+    assert.equal(blocked.length, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

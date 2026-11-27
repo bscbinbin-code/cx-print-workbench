@@ -7,10 +7,11 @@
 | 按验证版方式启动，并准备实机观察 | [验证版启动与实机观察](docs/quickstart.md) |
 | 定制模型库、侧栏和选机弹窗 | [前端产品规格与参考图](docs/features.md) |
 | 核对后端职责、候选接口和取舍 | [架构](docs/architecture.md) · [技术决策](docs/decisions.md) |
-| 搭建 Bambuddy 与切片服务 | [开发手册](docs/development.md) · [现场版本基线](docs/pinned-bambuddy.md) · [Bambuddy 扩展原则](docs/adapt-bambuddy.md) |
+| 配置 Bambu Studio 命令行并启动页面 | [验证版启动](docs/quickstart.md) · [架构](docs/architecture.md) |
+| 查阅 11 月 26 日的旧 Bambuddy 记录 | [开发手册](docs/development.md) · [现场版本基线](docs/pinned-bambuddy.md) · [Bambuddy 扩展原则](docs/adapt-bambuddy.md) |
 | 在设备现场复测和交接 | [实机验证](docs/field-validation.md) · [进度与交接](docs/dispatch.md) |
 | 阅读既有机型和安装证据 | [机型实测记录](documents.md) · [Windows 安装记录](docs/evidence/windows.md) |
-| 给新 Agent 做工作交接 | [AGENTS.md](AGENTS.md) · [项目上下文](PROJECT_CONTEXT.md) |
+| 给新 Agent 做工作交接 | [交接](docs/agent-handoff.md) · [AGENTS.md](AGENTS.md) · [项目上下文](PROJECT_CONTEXT.md) |
 | 查阅旧脚本与方案 | [历史原型](legacy/README.md) |
 
 需求、界面规格、技术决策和当前进度分别维护在对应文档。首版开始前，先以实际设备取得切片、开印和状态回读三个可复测结果。

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { compareProjectSettings } from '../app/compare-settings.mjs';
 import { presentReport, redactText, renderReport, runPrecheck, runSend } from '../app/field-run.mjs';
 import { sliceArguments } from '../app/studio-slicer.mjs';
+import { thumbnail } from './helpers.mjs';
 import { project3mf, sampleSettings } from './project-3mf.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -31,6 +32,14 @@ function writeInput(dir, settings = sampleSettings, plates = [1]) {
   const file = path.join(dir, 'input.3mf');
   writeFileSync(file, project3mf({ settings, plates }));
   return file;
+}
+
+function goodSliceEnv(dir, plate = 1) {
+  const file = path.join(dir, 'fake-slice-output.3mf');
+  writeFileSync(file, project3mf({
+    settings: sampleSettings, plates: [plate], predictions: { [plate]: 95 }, thumbnail,
+  }));
+  return { ...process.env, FAKE_SLICER_MODE: 'copy-from', FAKE_SLICER_SOURCE: file };
 }
 
 test('slice arguments keep the settings stored in the 3MF', () => {
@@ -113,8 +122,7 @@ test('a successful precheck writes a report and does not dispatch', async () => 
     executable: writeSlicer(dir),
     workspace: dir,
     env: {
-      ...process.env,
-      FAKE_SLICER_MODE: 'ok',
+      ...goodSliceEnv(dir),
       FAKE_SLICER_STDERR: '访问码: abcdefgh 序列号: 01P00C999999999 192.168.1.50',
       CXPRINT_OPEN_LOG: openLog,
     },
@@ -124,7 +132,7 @@ test('a successful precheck writes a report and does not dispatch', async () => 
   assert.equal(result.report.firstFailure, '无');
   assert.equal(result.report.dispatchStatus, '未发单');
   assert.equal(result.report.exitCode, 0);
-  assert.match(result.text, /预检通过只说明切片产物保留了原设置/);
+  assert.match(result.text, /预检已核对机型、喷嘴、工艺预设、打印盘、缩略图和预计时间/);
   assert.doesNotMatch(result.text, /已开印|打印中|printing|completed/);
   assert.doesNotMatch(result.text, forbidden);
   assert.equal(statSync(path.join(dir, 'sliced.gcode.3mf')).size > 0, true);
@@ -132,6 +140,19 @@ test('a successful precheck writes a report and does not dispatch', async () => 
   const saved = JSON.parse(readFileSync(path.join(dir, 'last-success.json'), 'utf8'));
   assert.equal(saved.outputPath.endsWith('sliced.gcode.3mf'), true);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('precheck rejects an output that only copies source settings without slice metadata', async t => {
+  const dir = workspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = await runPrecheck({
+    inputPath: writeInput(dir), plate: 1, executable: writeSlicer(dir), workspace: dir,
+    env: { ...process.env, FAKE_SLICER_MODE: 'ok' },
+  });
+  assert.equal(result.code, 1);
+  assert.equal(result.report.firstFailure, '核对');
+  assert.match(result.report.verification, /缩略图.*预计时间/);
+  assert.throws(() => statSync(path.join(dir, 'last-success.json')));
 });
 
 test('the field report redacts private paths and intranet addresses', () => {
@@ -162,7 +183,7 @@ test('send uses the saved slice and reports Bambu Connect without calling it a s
   const input = writeInput(dir);
   const prepared = await runPrecheck({
     inputPath: input, plate: 1, executable: writeSlicer(dir), workspace: dir,
-    env: { ...process.env, FAKE_SLICER_MODE: 'ok' },
+    env: goodSliceEnv(dir),
   });
   assert.equal(prepared.code, 0);
   const opened = [];
@@ -184,12 +205,45 @@ test('send uses the saved slice and reports Bambu Connect without calling it a s
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('Bambuddy field send requires a target and uses the plate saved by precheck', async t => {
+  const dir = workspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prepared = await runPrecheck({
+    inputPath: writeInput(dir, sampleSettings, [1, 2]), plate: 2,
+    executable: writeSlicer(dir), workspace: dir, env: goodSliceEnv(dir, 2),
+  });
+  assert.equal(prepared.code, 0);
+  const operations = [];
+  const bambuddy = {
+    async uploadFile(input) {
+      operations.push(input);
+      return { id: '31' };
+    },
+    async enqueue(input) {
+      operations.push(input);
+      return { id: '42', plate: 2 };
+    },
+  };
+  const options = { workspace: dir, env: { CXPRINT_CHANNEL: 'bambuddy' }, bambuddy };
+  const missingTarget = await runSend(options);
+  assert.equal(missingTarget.code, 1);
+  assert.equal(missingTarget.report.firstFailure, '目标打印机');
+  assert.deepEqual(operations, []);
+  const sent = await runSend({ ...options, printerId: '7' });
+  assert.equal(sent.code, 0);
+  assert.deepEqual(operations[0], {
+    path: path.join(dir, 'sliced.gcode.3mf'), name: 'sliced.gcode.3mf',
+  });
+  assert.deepEqual(operations[1], { fileId: '31', printerId: '7', plate: 2 });
+  assert.match(sent.report.printer, /等待打印机确认开印/);
+});
+
 test('send fails when the slice file or channel is missing', async () => {
   const dir = workspace();
   const input = writeInput(dir);
   await runPrecheck({
     inputPath: input, plate: 1, executable: writeSlicer(dir), workspace: dir,
-    env: { ...process.env, FAKE_SLICER_MODE: 'ok' },
+    env: goodSliceEnv(dir),
   });
   rmSync(path.join(dir, 'sliced.gcode.3mf'));
   const opened = [];

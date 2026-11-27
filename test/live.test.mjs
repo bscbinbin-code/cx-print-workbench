@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { mkdtempDisposable } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,15 +9,15 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { dashboard, expectInputError, expectStatus, make3mf, request, startServer, waitForCompletion } from './helpers.mjs';
+import { fileURLToPath } from 'node:url';
+import { dashboard, expectInputError, expectStatus, request, startServer, thumbnail, waitForCompletion } from './helpers.mjs';
+import { project3mf, sampleSettings } from './project-3mf.mjs';
 
 const token = 'fixture-only-api-key';
 const printers = [
   { id: 7, name: '现场替身 7', model: 'P1S', is_active: true },
   { id: 8, name: '现场替身 8', model: 'P1S', is_active: true },
 ];
-const originalId = 51;
-const sliceId = 61;
 const slicedId = 71;
 const queueId = 81;
 const archiveId = 91;
@@ -43,12 +44,9 @@ async function readJson(request) {
 async function startFakeBambuddy() {
   const state = {
     uploads: [],
-    slices: [],
     queuePosts: [],
-    queueReads: 0,
-    queueStatus: null,
-    queuePrinterId: 7,
-    printerStatus: null,
+    queues: new Map(),
+    printerStatuses: new Map(),
     ambiguous: false,
     errors: [],
   };
@@ -65,7 +63,7 @@ async function startFakeBambuddy() {
     if (method === 'GET' && /^\/api\/v1\/printers\/(7|8)\/status$/.test(endpoint)) {
       const id = Number(endpoint.split('/')[4]);
       const printer = printers.find(item => item.id === id);
-      const details = id === 7 && state.printerStatus ? state.printerStatus : available;
+      const details = state.printerStatuses.get(id) ?? available;
       return json(response, 200, { id, name: printer.name, ...details });
     }
     if (method === 'POST' && endpoint === '/api/v1/library/files') {
@@ -75,37 +73,27 @@ async function startFakeBambuddy() {
       const form = await upload.formData();
       const file = form.get('file');
       assert.ok(file instanceof File);
-      state.uploads.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const id = slicedId + state.uploads.length;
+      state.uploads.push({ id, name: file.name, bytes });
       return json(response, 200, {
-        id: slicedId, file_type: 'gcode.3mf', filename: file.name, file_size: file.size, thumbnail_path: null,
+        id, file_type: 'gcode.3mf', filename: file.name, file_size: file.size, thumbnail_path: null,
       });
     }
-    if (method === 'GET' && endpoint === '/api/v1/library/files/' + originalId) {
-      return json(response, 200, { sliced_for_model: 'P1S', metadata: { nozzle_diameter: 0.4 } });
-    }
-    if (method === 'GET' && endpoint === '/api/v1/library/files/' + slicedId) {
+    const library = /^\/api\/v1\/library\/files\/(\d+)(\/plates)?$/.exec(endpoint);
+    if (method === 'GET' && library) {
+      const upload = state.uploads.find(file => file.id === Number(library[1]));
+      assert.ok(upload);
+      const index = upload.name === 'two-plates.gcode.3mf' ? 2 : 3;
+      if (library[2]) {
+        return json(response, 200, {
+          embedded_printer: embeddedPrinter, embedded_process: embeddedProcess, plates: [{ index }],
+        });
+      }
       return json(response, 200, {
         file_type: 'gcode.3mf', sliced_for_model: 'P1S',
         metadata: { nozzle_diameter: 0.4 },
       });
-    }
-    if (method === 'GET' && endpoint === '/api/v1/library/files/' + originalId + '/plates') {
-      return json(response, 200, {
-        embedded_printer: embeddedPrinter, embedded_process: embeddedProcess,
-        plates: [{ index: 1 }, { index: 2 }],
-      });
-    }
-    if (method === 'GET' && endpoint === '/api/v1/library/files/' + slicedId + '/plates') {
-      return json(response, 200, {
-        embedded_printer: embeddedPrinter, embedded_process: embeddedProcess, plates: [{ index: 1 }],
-      });
-    }
-    if (method === 'GET' && endpoint === '/api/v1/slicer/presets') {
-      return json(response, 200, { standard: {
-        printer: [{ id: 'fixture-printer', name: embeddedPrinter }],
-        process: [{ id: 'fixture-process', name: embeddedProcess }],
-        filament: [{ id: 'fixture-filament', name: 'PLA' }],
-      } });
     }
     if (method === 'GET' && endpoint === '/api/v1/settings') {
       return json(response, 200, {
@@ -118,45 +106,39 @@ async function startFakeBambuddy() {
         default_timelapse: false,
       });
     }
-    if (method === 'POST' && endpoint === '/api/v1/library/files/' + originalId + '/slice') {
-      state.slices.push(await readJson(request));
-      return json(response, 202, { job_id: sliceId });
-    }
-    if (method === 'GET' && endpoint === '/api/v1/slice-jobs/' + sliceId) {
-      return json(response, 200, {
-        id: sliceId,
-        status: 'completed',
-        result: { library_file_id: slicedId, used_embedded_settings: true, print_time_seconds: 90 },
-      });
-    }
     if (method === 'POST' && endpoint === '/api/v1/queue') {
-      state.queuePosts.push(await readJson(request));
+      const submitted = await readJson(request);
+      state.queuePosts.push(submitted);
       if (state.ambiguous) {
         return json(response, 503, { detail: 'fixture lost the dispatch acknowledgement' });
       }
-      state.queueStatus = 'printing';
-      state.printerStatus = {
+      const id = queueId + state.queues.size;
+      const { printer_id, library_file_id, plate_id } = submitted;
+      const archive = archiveId + state.queues.size;
+      state.queues.set(id, {
+        reads: 0,
+        item: { id, printer_id, library_file_id, plate_id, archive_id: archive, status: 'printing' },
+      });
+      state.printerStatuses.set(printer_id, {
         ...available,
         state: 'RUNNING',
-        progress: 43,
+        progress: printer_id === 7 ? 43 : 76,
         remaining_time: 2,
-        current_archive_id: archiveId + 10,
-        current_plate_id: 1,
-      };
-      return json(response, 200, { id: queueId, printer_id: 7, status: 'pending' });
+        current_archive_id: printer_id === 7 ? archive + 10 : archive,
+        current_plate_id: plate_id,
+      });
+      return json(response, 200, { id, printer_id, status: 'pending' });
     }
-    if (method === 'GET' && endpoint === '/api/v1/queue/' + queueId) {
-      state.queueReads += 1;
+    const queue = /^\/api\/v1\/queue\/(\d+)$/.exec(endpoint);
+    if (method === 'GET' && queue) {
+      const entry = state.queues.get(Number(queue[1]));
+      assert.ok(entry);
+      entry.reads += 1;
       return json(response, 200, {
-        id: queueId,
-        printer_id: state.queuePrinterId,
-        archive_id: archiveId,
-        library_file_id: slicedId,
-        plate_id: 1,
-        status: state.queueStatus,
+        ...entry.item,
         started_at: '2026-11-27T00:00:00Z',
         print_time_seconds: 90,
-        completed_at: state.queueStatus === 'completed' ? '2026-11-27T00:01:30Z' : null,
+        completed_at: entry.item.status === 'completed' ? '2026-11-27T00:01:30Z' : null,
       });
     }
     assert.fail(`Unexpected fake Bambuddy request: ${method} ${endpoint}`);
@@ -197,7 +179,7 @@ async function readJob(base, id) {
   return job;
 }
 
-test('live application preserves source settings and does not retry ambiguous dispatch', { timeout: 30000 }, async t => {
+test('live application uses each selected printer’s file and reads back only its own task', { timeout: 30000 }, async t => {
   const storage = await mkdtempDisposable(join(tmpdir(), 'ddy-live-mock-'));
   const servers = [];
   const fake = await startFakeBambuddy();
@@ -207,9 +189,13 @@ test('live application preserves source settings and does not retry ambiguous di
     await storage.remove();
   });
 
+  const slicer = join(storage.path, 'fake-slicer.cmd');
+  const fakeSlicer = fileURLToPath(new URL('./fake-slicer.mjs', import.meta.url));
+  writeFileSync(slicer, '@echo off\r\nnode "' + fakeSlicer + '" %*\r\nexit /b %ERRORLEVEL%\r\n');
   const { base } = await startServer(storage.path, servers, {
     DDY_MODE: 'live',
     CXPRINT_CHANNEL: 'bambuddy',
+    CXPRINT_SLICER: slicer,
     BAMBUDDY_URL: fake.url,
     BAMBUDDY_API_KEY: token,
     DDY_SLICE_PRESETS_JSON: '',
@@ -222,26 +208,41 @@ test('live application preserves source settings and does not retry ambiguous di
   assert.equal(initial.models.length, 0);
 
   const model = expectStatus(await request(base, '/api/models', 'POST', { name: '实机接口替身' }), 201);
-  const original = make3mf('P1S');
+  const original = project3mf({
+    settings: sampleSettings,
+    plates: [1, 2],
+    predictions: { 1: 90, 2: 120 },
+    gcodePlates: [2],
+    thumbnail,
+  });
   const filename = 'two-plates.3mf';
   const file = expectStatus(
     await request(base, `/api/models/${model.id}/files?name=${filename}`, 'POST', original), 201,
   );
-  const mapping = { fileId: file.id, plate: 2 };
-  expectStatus(await request(base, `/api/models/${model.id}/mappings/7`, 'PUT', mapping), 200);
-  expectStatus(await request(base, `/api/models/${model.id}/mappings/8`, 'PUT', mapping), 200);
+  const otherOriginal = project3mf({
+    settings: { ...sampleSettings, print_settings_id: 'Second printer preset' },
+    plates: [3],
+    predictions: { 3: 75 },
+    thumbnail,
+  });
+  const otherFile = expectStatus(
+    await request(base, `/api/models/${model.id}/files?name=second-printer.3mf`, 'POST', otherOriginal), 201,
+  );
+  expectStatus(await request(base, `/api/models/${model.id}/mappings/7`, 'PUT', { fileId: file.id, plate: 2 }), 200);
+  expectStatus(await request(base, `/api/models/${model.id}/mappings/8`, 'PUT', { fileId: otherFile.id, plate: 3 }), 200);
   assert.equal(fake.state.queuePosts.length, 0);
 
   const submission = { modelId: model.id, printerId: '7', confirmed: true, requestId: randomUUID() };
   const job = expectStatus(await request(base, '/api/jobs', 'POST', submission), 201);
-  await poll(() => fake.state.queueReads >= 2, 'No print status request for submitted queue item');
-  assert.deepEqual(fake.state.uploads, [{ name: filename, bytes: original }]);
-  assert.equal(fake.state.slices.length, 0);
+  assert.equal(job.fileId, file.id);
+  assert.equal(job.plate, 2);
+  await poll(() => fake.state.queues.get(queueId)?.reads >= 2, 'No print status request for submitted queue item');
+  assert.deepEqual(fake.state.uploads, [{ id: slicedId, name: 'two-plates.gcode.3mf', bytes: original }]);
   assert.equal(fake.state.queuePosts.length, 1);
   const print = fake.state.queuePosts[0];
   assert.equal(print.printer_id, 7);
   assert.equal(print.library_file_id, slicedId);
-  assert.equal(print.plate_id, 1, 'Queue uses the output plate, which can be renumbered');
+  assert.equal(print.plate_id, 2, 'Queue uses the selected sliced plate');
   assert.equal(print.quantity, 1);
   assert.equal(print.bed_levelling, 'auto');
   assert.equal(print.flow_cali, 'on');
@@ -252,23 +253,46 @@ test('live application preserves source settings and does not retry ambiguous di
   const wrongArchiveJob = await readJob(base, job.id);
   assert.notEqual(wrongArchiveJob.progress, 43);
   assert.notEqual(wrongArchiveJob.state, 'completed');
-  fake.state.printerStatus.current_archive_id = archiveId;
-  fake.state.printerStatus.current_plate_id = 2;
-  const readsBeforePlateMismatch = fake.state.queueReads;
-  await poll(() => fake.state.queueReads >= readsBeforePlateMismatch + 2, 'No queue refresh while the printer reports the wrong plate');
+  const firstPrinter = fake.state.printerStatuses.get(7);
+  const firstQueue = fake.state.queues.get(queueId);
+  firstPrinter.current_archive_id = archiveId;
+  firstPrinter.current_plate_id = 1;
+  const readsBeforePlateMismatch = firstQueue.reads;
+  await poll(() => firstQueue.reads >= readsBeforePlateMismatch + 2, 'No queue refresh while the printer reports the wrong plate');
   assert.notEqual((await readJob(base, job.id)).progress, 43);
 
-  fake.state.printerStatus.current_plate_id = 1;
+  firstPrinter.current_plate_id = 2;
   await poll(async () => {
     const observed = await readJob(base, job.id);
     return observed.state === 'printing' && observed.progress === 43;
   }, 'The app did not associate the matching printer, archive and plate');
-  fake.state.queueStatus = 'completed';
-  fake.state.printerStatus = available;
-  fake.state.queuePrinterId = 8;
+  const otherSubmission = { ...submission, printerId: '8', requestId: randomUUID() };
+  const otherJob = expectStatus(await request(base, '/api/jobs', 'POST', otherSubmission), 201);
+  assert.equal(otherJob.fileId, otherFile.id);
+  assert.equal(otherJob.plate, 3);
+  await poll(async () => {
+    const observed = await readJob(base, otherJob.id);
+    return observed.state === 'printing' && observed.progress === 76;
+  }, 'The second job never reported progress from the second printer');
+  assert.deepEqual(fake.state.uploads[1], { id: slicedId + 1, name: 'second-printer.gcode.3mf', bytes: otherOriginal });
+  assert.equal(fake.state.queuePosts.length, 2);
+  const otherPrint = fake.state.queuePosts[1];
+  assert.equal(otherPrint.printer_id, 8);
+  assert.equal(otherPrint.library_file_id, slicedId + 1);
+  assert.equal(otherPrint.plate_id, 3);
+
+  fake.state.queues.get(queueId + 1).item.status = 'completed';
+  fake.state.printerStatuses.set(8, available);
+  const otherComplete = await waitForCompletion(base, otherJob.id);
+  assert.equal(otherComplete.printerName, printers[1].name);
+  assert.equal((await readJob(base, job.id)).state, 'printing', 'Completing the second job must leave the first job running');
+
+  firstQueue.item.status = 'completed';
+  fake.state.printerStatuses.set(7, available);
+  firstQueue.item.printer_id = 8;
   await poll(async () => (await readJob(base, job.id)).state === 'unknown',
     'A reassigned queue entry must not complete a job intended for a different physical printer');
-  fake.state.queuePrinterId = 7;
+  firstQueue.item.printer_id = 7;
   const complete = await waitForCompletion(base, job.id);
   assert.equal(complete.printerName, printers[0].name);
 
@@ -280,7 +304,7 @@ test('live application preserves source settings and does not retry ambiguous di
   const replay = expectStatus(await request(base, '/api/jobs', 'POST', uncertainSubmission), 200);
   assert.equal(replay.id, uncertain.id);
   expectInputError(await request(base, '/api/jobs', 'POST', { ...uncertainSubmission, requestId: randomUUID() }));
-  assert.equal(fake.state.queuePosts.length, 2, 'An ambiguous upstream acknowledgement never causes a second write');
-  assert.equal(fake.state.queuePosts[1].printer_id, 8);
+  assert.equal(fake.state.queuePosts.length, 3, 'An ambiguous upstream acknowledgement never causes a second write');
+  assert.equal(fake.state.queuePosts[2].printer_id, 8);
   assert.deepEqual(fake.state.errors, []);
 });

@@ -103,3 +103,32 @@ export async function sliceWithStudio({
     resultJson: ok ? resultJson : null,
   };
 }
+
+export function createStudioSlice(executable) {
+  const program = typeof executable === 'string' ? executable.trim() : '';
+  if (!program) {
+    return async () => ({
+      ok: false,
+      message: '没有配置 Bambu Studio 命令行，没有切片，也没有发单。请设置 CXPRINT_SLICER。',
+    });
+  }
+  return async function sliceFile(input) {
+    const result = await sliceWithStudio({
+      executable: program,
+      inputPath: input.inputPath,
+      plate: input.plate,
+      outputDir: input.outputDir,
+      outputName: input.outputName,
+    });
+    if (result.ok) return { ok: true, outputPath: result.outputPath };
+    const detail = result.timedOut
+      ? '切片超时'
+      : clip(result.stderr) || result.spawnError || ('退出码 ' + result.exitCode);
+    return { ok: false, message: '切片失败，没有发单。' + detail };
+  };
+}
+
+function clip(text) {
+  const line = String(text || '').replace(/\s+/g, ' ').trim();
+  return line ? line.slice(0, 180) : '';
+}

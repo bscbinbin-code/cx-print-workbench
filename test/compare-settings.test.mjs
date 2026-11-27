@@ -142,7 +142,39 @@ test('reads repository samples and temporary files with different settings', (t)
   assert.equal(compared(originalPath, slicedPath).ok, false);
 });
 
+test('a sliced package must keep a thumbnail and a positive time estimate', () => {
+  const thumbnail = Buffer.from('not-a-real-png');
+  const source = project();
+  const missing = project();
+  assert.equal(compared(source, missing, 1).ok, true);
+  const required = compareProjectSettings(source, missing, { plate: 1, expectSliceOutput: true });
+  assert.equal(required.ok, false);
+  assert.match(required.conclusion, /缩略图/);
+  assert.match(required.conclusion, /预计时间/);
+  const ready = project3mf({
+    settings: sampleSettings,
+    plates: [1],
+    predictions: { 1: 95 },
+    thumbnail,
+  });
+  assert.deepEqual(compareProjectSettings(source, ready, { plate: 1, expectSliceOutput: true }), {
+    ok: true, differences: [], conclusion: '一致',
+  });
+});
+
 test('counts a plate recorded only in slice info', () => {
   const sliced = project(sampleSettings, [], [1]);
   assert.deepEqual(compared(project(), sliced), { ok: true, differences: [], conclusion: '一致' });
+});
+
+test('rejects slice metadata without exactly one selected plate of G-code', () => {
+  const source = project();
+  for (const gcodePlates of [[], [2], [1, 2]]) {
+    const artifact = project3mf({
+      settings: sampleSettings, predictions: { 1: 95 }, thumbnail: Buffer.from('fixture'), gcodePlates,
+    });
+    const result = compareProjectSettings(source, artifact, { plate: 1, expectSliceOutput: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.differences[0].field, 'gcode');
+  }
 });
