@@ -229,6 +229,7 @@ function render() {
   $('connection').hidden = !warning;
   $('connection-text').textContent = warning || '';
   $('library-count').textContent = dashboard.models.length + ' 个模型集合';
+  document.querySelector('[data-action="import"]').hidden = dashboard.models.length === 0;
   const activeJobs = dashboard.jobs.filter((job) => !finalStates.has(toKey(job.state))).length;
   $('active-count').textContent = activeJobs ? activeJobs + ' 项进行中' : '';
   renderWhenChanged('models', $('model-grid'), dashboard.models, createModelCards);
@@ -239,7 +240,12 @@ function render() {
 function createModelCards(models) {
   if (!models.length) {
     const empty = node('div', 'empty');
-    empty.append(node('h3', '', '模型库为空'), node('p', '', '导入带有打印配置的 3MF 文件。'), button('导入 3MF', 'button-primary', () => openImport()));
+    const artwork = node('div', 'empty-art');
+    artwork.setAttribute('aria-hidden', 'true');
+    artwork.append(node('span', 'orbit orbit-outer'), node('span', 'orbit orbit-inner'), node('span', 'orbit-core'));
+    const content = node('div', 'empty-content');
+    content.append(node('h2', '', '导入第一个模型'), node('p', '', '同一个模型可以收纳为不同打印机准备的 3MF。'), button('导入 3MF', 'button-primary', () => openImport()));
+    empty.append(artwork, content);
     return [empty];
   }
   return models.map((model) => {
@@ -270,6 +276,7 @@ function createModelCards(models) {
     select.setAttribute('aria-label', '选择打印机：' + model.name);
     select.addEventListener('click', () => openPrint(model.id));
     select.append(preview, info);
+    info.append(node('span', 'card-action', model.mappings.length ? '选择打印机 ↗' : '关联打印机 ↗'));
 
     const manage = button('管理', 'button-small button-quiet card-manage', () => openManage(model.id));
     manage.setAttribute('aria-label', '管理：' + model.name);
@@ -345,6 +352,7 @@ function openImport(modelId) {
   const fileInput = uploadInput();
   let createdModelId;
   let importedToModelId;
+  let importedFileId;
   selection.addEventListener('change', updateTitle);
   fileInput.addEventListener('change', () => {
     if (!name.value && fileInput.files[0]) name.value = fileInput.files[0].name.replace(/\.3mf$/i, '');
@@ -370,8 +378,9 @@ function openImport(modelId) {
       updateTitle();
     }
     importedToModelId = selection.value || createdModelId;
-    await api(getPath('models', importedToModelId, 'files') + '?name=' + encodeURIComponent(file.name), 'POST', file, true);
-  }, () => openManage(importedToModelId), '已导入 3MF'));
+    const imported = await api(getPath('models', importedToModelId, 'files') + '?name=' + encodeURIComponent(file.name), 'POST', file, true);
+    importedFileId = imported.id;
+  }, () => openMapping(importedToModelId, importedFileId), '已导入 3MF，请关联打印机'));
   showDialog('导入 3MF', form);
 }
 
@@ -444,16 +453,20 @@ function openManage(modelId) {
   showDialog('管理模型集合', content);
 }
 
-function openMapping(modelId) {
+function openMapping(modelId, preferredFileId) {
   const model = modelById(modelId);
   if (!model?.files.length) {
     return showDialog('配置关联', messageAndAction('请先为这个集合导入 3MF。', '导入文件', () => openImport(modelId)));
   }
   if (!dashboard.printers.length) {
-    return showDialog('配置关联', messageAndAction('请先添加打印机。', '添加打印机', () => openPrinter(undefined, () => openMapping(modelId))));
+    return showDialog('配置关联', messageAndAction('请先添加打印机，保存后将返回文件关联。', '添加打印机', () => openPrinter(undefined, () => openMapping(modelId, preferredFileId))));
   }
-  const printer = makeSelect(dashboard.printers.map((item) => ({ value: item.id, label: [item.name, item.model].filter(Boolean).join(' · ') })));
-  const files = makeSelect(model.files.map((item) => ({ value: item.id, label: item.name })));
+  const printers = dashboard.printers.map((item) => ({ value: item.id, label: [item.name, item.model].filter(Boolean).join(' · ') }));
+  const printer = makeSelect(printers.length > 1 ? [{ value: '', label: '请选择打印机' }, ...printers] : printers);
+  printer.required = true;
+  const fileOptions = model.files.map((item) => ({ value: item.id, label: [item.name, item.embeddedModel].filter(Boolean).join(' · ') }));
+  const files = makeSelect([{ value: '', label: '请选择源文件' }, ...fileOptions]);
+  files.required = true;
   const plateField = node('label', 'field');
   const info = node('p', 'muted');
   let plates;
@@ -465,11 +478,12 @@ function openMapping(modelId) {
     plates = makeSelect(options, sameId(mapping?.fileId, files.value) ? mapping?.plate : '');
     plates.required = true;
     plateField.replaceChildren(node('span', '', '打印盘'), plates);
-    info.textContent = mapping ? '保存会覆盖该打印机现有的文件与打印盘关联。' : '保存后可从模型卡片选择这台打印机。';
+    info.textContent = mapping ? '保存会覆盖该打印机现有的文件与打印盘关联。' : '每台打印机可为此模型关联一份 3MF 和一个打印盘。';
   }
   function choosePrinter() {
     const mapping = model.mappings.find(({ printerId }) => sameId(printerId, printer.value));
-    if (mapping && model.files.some(({ id }) => sameId(id, mapping.fileId))) files.value = mapping.fileId;
+    const file = model.files.find(({ id }) => sameId(id, preferredFileId ?? mapping?.fileId));
+    files.value = file?.id ?? (model.files.length === 1 ? model.files[0].id : '');
     chooseFile();
   }
   printer.addEventListener('change', choosePrinter);
@@ -483,22 +497,7 @@ function openMapping(modelId) {
     if (!plates.value) throw new Error('该文件未识别出可用打印盘。');
     await api(getPath('models', model.id, 'mappings', printer.value), 'PUT', { fileId: files.value, plate: Number(plates.value) });
   }, () => openManage(model.id), '已保存设备关联'));
-  showDialog('配置文件与打印机', form);
-}
-
-function openMappingPicker() {
-  if (!dashboard.models.length) {
-    return showDialog('配置关联', messageAndAction('请先导入一个模型集合。', '导入 3MF', () => openImport()));
-  }
-  if (dashboard.models.length === 1) return openMapping(dashboard.models[0].id);
-  const selection = makeSelect(dashboard.models.map(({ id, name }) => ({ value: id, label: name })));
-  const form = node('form', 'form');
-  form.append(field('模型集合', selection), formActions('继续'));
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    openMapping(selection.value);
-  });
-  showDialog('选择模型集合', form);
+  showDialog('关联打印机 · ' + model.name, form);
 }
 
 function openMoveFile(model, file) {
@@ -570,7 +569,7 @@ function openPrint(modelId) {
   }
 
   const choices = node('div', 'choice-list');
-  let firstAvailable;
+  let hasAvailablePrinter = false;
   for (const mapping of model.mappings) {
     const printer = dashboard.printers.find(({ id }) => sameId(id, mapping.printerId));
     const file = model.files.find(({ id }) => sameId(id, mapping.fileId));
@@ -580,7 +579,7 @@ function openPrint(modelId) {
     selection.value = mapping.printerId;
     selection.required = true;
     selection.disabled = Boolean(!file || dashboard.connectionError || connectionFailure || !readyToPrint(printer));
-    if (!selection.disabled && !firstAvailable) firstAvailable = selection;
+    if (!selection.disabled) hasAvailablePrinter = true;
     const line = node('label', 'choice-row');
     const text = node('span');
     text.append(node('strong', '', printer?.name ?? '不可见设备（' + mapping.printerId + '）'));
@@ -602,9 +601,11 @@ function openPrint(modelId) {
     : '仅空闲设备可提交新任务。';
   form.append(node('p', 'muted', submitHint), choices, confirmField, formActions('确认并提交'));
   const submit = form.querySelector('[type="submit"]');
-  if (firstAvailable) firstAvailable.checked = true;
-  else {
-    submit.disabled = true;
+  submit.disabled = true;
+  form.addEventListener('change', () => {
+    submit.disabled = !choices.querySelector('input:checked') || !confirm.checked;
+  });
+  if (!hasAvailablePrinter) {
     confirm.disabled = true;
     form.prepend(node('p', 'muted', '当前没有可提交的关联设备。请检查设备状态或文件关联。'));
   }
@@ -627,7 +628,6 @@ function openPrint(modelId) {
 }
 
 document.querySelector('[data-action="import"]').addEventListener('click', () => openImport());
-document.querySelector('[data-action="map"]').addEventListener('click', openMappingPicker);
 document.querySelector('[data-action="add-printer"]').addEventListener('click', () => openPrinter());
 document.querySelector('[data-action="close"]').addEventListener('click', closeDialog);
 $('retry').addEventListener('click', () => { void reload(true); });

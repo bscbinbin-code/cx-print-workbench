@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>C-X</title>
+  <title>CX Print · 打印工作台</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" type="module"></script>
 </head>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <img class="brand-logo" src="/brand-logo.png" alt="C-X">
+        <img class="brand-logo" src="/brand-logo.png?v=cat-cx" alt="CX Print">
       </div>
       <span class="environment" id="environment">连接中</span>
     </div>
@@ -32,6 +32,7 @@
               <h1 id="library-title">模型文件库</h1>
               <p id="library-count" class="muted">正在读取模型</p>
             </div>
+            <button type="button" class="button button-primary" data-action="import" hidden>＋ 导入 3MF</button>
           </div>
           <div id="model-grid" class="model-grid" aria-live="polite"></div>
         </section>
@@ -39,6 +40,7 @@
           <section class="side-panel" aria-labelledby="printer-title">
             <div class="panel-head">
               <h2 id="printer-title">打印机</h2>
+              <button type="button" class="button button-small button-outline" data-action="add-printer">＋ 添加</button>
             </div>
             <div id="printers" class="side-list"></div>
           </section>
@@ -52,27 +54,6 @@
         </aside>
       </div>
     </div>
-    <nav class="dock" aria-label="模型操作">
-      <button type="button" class="dock-button" data-action="import">
-        <span class="dock-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <span>导入 3MF</span>
-      </button>
-      <button type="button" class="dock-button" data-action="map">
-        <span class="dock-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M9.5 14.5 14.5 9.5M8 16l-1.2 1.2a3 3 0 0 1-4.2-4.2L4.8 11M16 8l1.2-1.2a3 3 0 0 1 4.2 4.2L19.2 13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <span>配置关联</span>
-      </button>
-      <button type="button" class="dock-button" data-action="add-printer">
-        <span class="dock-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M7 8V5h10v3M7 16H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-2M7 13h10v6H7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-        </span>
-        <span>添加打印机</span>
-      </button>
-    </nav>
-    <p class="library-hint">点击模型卡片，选择已关联的打印机，确认空盘后提交。</p>
   </main>
 
   <dialog id="dialog" aria-labelledby="dialog-title">

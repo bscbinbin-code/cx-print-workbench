@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
-import { createBambuddy } from './bambuddy.mjs';
+import { createBambuddy, knownModel } from './bambuddy.mjs';
 import { selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
 import { createStudioSlice } from './studio-slicer.mjs';
@@ -259,11 +259,13 @@ async function handleModel(request, response, url, { id, section, subId }) {
   if (section === 'mappings' && subId && method === 'PUT') {
     const { fileId, plate } = await readJson(request);
     const printers = await upstream(() => device.listPrinters());
-    if (!printers.some((printer) => printer.id === subId)) throw problem(404, '找不到该打印机。');
+    const printer = printers.find((item) => item.id === subId);
+    if (!printer) throw problem(404, '找不到该打印机。');
     const mapping = store.update((state) => {
       const model = getModel(state, id);
       const file = model.files.find((item) => item.id === fileId);
       if (!file || !file.plates.includes(plate)) throw problem(400, '请为这个模型选择有效的 3MF 文件和打印盘。');
+      assertMatchingPrinterModel(file, printer);
       const next = { printerId: subId, fileId, plate };
       model.mappings = model.mappings.filter((item) => item.printerId !== subId);
       model.mappings.push(next);
@@ -306,6 +308,7 @@ async function submitJob(request, response) {
     const mapping = model.mappings.find((item) => item.printerId === printerId);
     const file = model.files.find((item) => item.id === mapping?.fileId);
     if (!file) throw problem(400, '当前模型没有关联这台打印机。');
+    assertMatchingPrinterModel(file, printer);
     if (mode === 'live' && !file.hasProjectSettings) {
       throw problem(400, '实机打印需要从 Bambu Studio 保存的项目 3MF，其中应包含打印配置。');
     }
@@ -329,6 +332,14 @@ async function submitJob(request, response) {
   json(response, result.isNew ? 201 : 200, result.job);
   if (result.isNew) {
     void runner.run(result.job, printer).catch(() => console.error('无法保存任务状态：' + result.job.id));
+  }
+}
+
+function assertMatchingPrinterModel(file, printer) {
+  const sourceModel = knownModel(file.embeddedModel);
+  const targetModel = knownModel(printer.model);
+  if (sourceModel && targetModel && sourceModel !== targetModel) {
+    throw problem(409, `该 3MF 的机型是 ${sourceModel}，所选打印机是 ${targetModel}。请选择为这台机器准备的项目文件。`);
   }
 }
 

@@ -32,7 +32,7 @@ function requiredId(value) {
   return id;
 }
 
-function knownModel(name) {
+export function knownModel(name) {
   if (typeof name !== 'string') return null;
   const identifier = name.trim().replace(/^Bambu Lab\s+/i, '')
     .split(/\s+(?:\d+\.\d+|nozzle\b)/i)[0]

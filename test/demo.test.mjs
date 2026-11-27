@@ -254,7 +254,7 @@ test('default server stores original 3MF bytes without a demo device', async t =
   const fileName = '验收 件#2.3mf';
   const fileRoute = `${modelRoute}/files?name=${encodeURIComponent(fileName)}`;
   expectInputError(await request(first.base, fileRoute, 'POST', Buffer.from('not a ZIP')));
-  const original = make3mf();
+  const original = make3mf('Bambu Lab P1S');
   const file = expectStatus(await request(first.base, fileRoute, 'POST', original), 201);
   assert.equal(file.name, fileName);
   assert.deepEqual(file.plates, [1, 2]);
@@ -263,6 +263,19 @@ test('default server stores original 3MF bytes without a demo device', async t =
   const preview = await fetch(new URL(file.thumbnailUrl, first.base), { signal: AbortSignal.timeout(5000) });
   assert.equal(preview.status, 200);
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()), thumbnail);
+
+  const printer = expectStatus(await request(first.base, '/api/printers', 'POST', {
+    name: '验收机', model: 'P1S',
+  }), 201);
+  const binding = `${modelRoute}/mappings/${printer.id}`;
+  expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 200);
+  expectStatus(await request(first.base, `/api/printers/${printer.id}`, 'PATCH', {
+    name: '验收机', model: 'A1',
+  }), 200);
+  expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 409);
+  expectStatus(await request(first.base, '/api/jobs', 'POST', {
+    modelId: created.id, printerId: printer.id, confirmed: true, requestId: randomUUID(),
+  }), 409);
 
   expectInputError(await request(first.base, '/api/jobs', 'POST', {
     modelId: created.id, printerId: 'demo-p1s', confirmed: false, requestId: randomUUID(),
