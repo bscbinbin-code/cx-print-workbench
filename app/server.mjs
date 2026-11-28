@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
-import { createBambuddy, knownModel } from './bambuddy.mjs';
+import { createBambuddy, knownModel, modelsCompatible } from './bambuddy.mjs';
+import { accountDevicesFromConnect } from './connect-session.mjs';
 import { checkConnectReadiness, inspectOrSendPreparedConnect, selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { connectTrackingFilename, createJobRunner, isActiveJob, problem } from './jobs.mjs';
 import { createStudioSlice } from './studio-slicer.mjs';
@@ -115,7 +116,7 @@ const runner = createJobRunner({
   store, device, dispatch, pollMs, mode, channel, capture: id => monitor.capture(id),
   sliceFile: createStudioSlice(process.env.CXPRINT_SLICER),
 });
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/monitor': ['index.html', 'text/html; charset=utf-8'],
@@ -174,6 +175,7 @@ const server = http.createServer(async (request, response) => {
       return reply(response, 200, readFileSync(store.photoPath(job.id)), job.photoType);
     }
     if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
+    if (method === 'POST' && path === '/api/bambu/devices') return accountDevices(request, response).catch((error) => sendError(response, error));
     if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
     const connectSendRoute = /^\/api\/jobs\/([\w-]+)\/connect-send$/.exec(path);
     if (connectSendRoute && (method === 'GET' || method === 'POST')) {
@@ -285,6 +287,10 @@ async function handleModel(request, response, url, { id, section, subId }) {
   if (section === 'files' && !subId && method === 'POST') {
     const name = safeFileName(url.searchParams.get('name'));
     getModel(store.get(), id);
+    const declared = Number(request.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) {
+      throw problem(413, `这个 3MF 有 ${Math.round(declared / 1048576)} MB，超过上限 ${MAX_FILE_BYTES / 1048576} MB。`);
+    }
     const bytes = await readBytes(request, MAX_FILE_BYTES);
     let metadata;
     try {
@@ -356,6 +362,11 @@ async function handleModel(request, response, url, { id, section, subId }) {
   throw problem(404, '找不到该模型操作。');
 }
 
+async function accountDevices(request, response) {
+  const devices = await accountDevicesFromConnect();
+  return json(response, 200, { devices });
+}
+
 async function submitJob(request, response) {
   const { modelId, printerId, confirmed, requestId } = await readJson(request);
   if (confirmed !== true) throw problem(400, '请先确认打印盘已清空且设备可以打印。');
@@ -373,6 +384,10 @@ async function submitJob(request, response) {
   const printer = printers.find((item) => item.id === printerId);
   if (!printer) throw problem(404, '找不到该打印机。');
   const connect = channel === 'connect' ? await getConnectReadiness(true) : null;
+
+  const initialMapping = initialModel.mappings.find((item) => item.printerId === printerId);
+  const initialFile = initialModel.files.find((item) => item.id === initialMapping?.fileId);
+  const modelWarning = initialFile ? assertMatchingPrinterModel(initialFile, printer) : null;
 
   const result = store.update((state) => {
     const existing = matchingJob(state, requestId, modelId, printerId);
@@ -398,7 +413,8 @@ async function submitJob(request, response) {
       id: randomUUID(), channel, requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
       fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
       progress: null, etaSeconds: null,
-      message: '任务已创建，准备按原始 3MF 里的参数切片。',
+      message: modelWarning ? '任务已创建。' + modelWarning : '任务已创建，准备按原始 3MF 里的参数切片。',
+      modelWarning,
       createdAt: timestamp, updatedAt: timestamp, startedAt: null, expectedAt: null,
     };
     state.jobs.push(job);
@@ -448,9 +464,11 @@ async function preparedConnectSend(request, response, id) {
 function assertMatchingPrinterModel(file, printer) {
   const sourceModel = knownModel(file.embeddedModel);
   const targetModel = knownModel(printer.model);
-  if (sourceModel && targetModel && sourceModel !== targetModel) {
-    throw problem(409, `该 3MF 的机型是 ${sourceModel}，所选打印机是 ${targetModel}。请选择为这台机器准备的项目文件。`);
+  if (!sourceModel || !targetModel || sourceModel === targetModel) return null;
+  if (modelsCompatible(sourceModel, targetModel)) {
+    return `该 3MF 是按 ${sourceModel} 切的，目标机是 ${targetModel}：两者结构相同，但辅助风扇和腔体温控不同，相关指令会被忽略，Connect 可能提示机型不一致。`;
   }
+  throw problem(409, `该 3MF 的机型是 ${sourceModel}，所选打印机是 ${targetModel}。请选择为这台机器准备的项目文件。`);
 }
 
 function matchingJob(state, requestId, modelId, printerId) {

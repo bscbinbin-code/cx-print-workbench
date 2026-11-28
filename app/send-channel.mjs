@@ -84,7 +84,7 @@ export async function sendSlicedFile({
         fileName: importName,
         selectPrinterImpl,
       })
-      : 'not-requested';
+      : { selection: 'not-requested', devices: [] };
     return {
       ok: true,
       status: 'handed_to_connect',
@@ -92,8 +92,9 @@ export async function sendSlicedFile({
       opened: true,
       link: url,
       importName,
-      selection,
-      message: connectSelectionMessage(selection, printerName),
+      selection: selection.selection,
+      devices: selection.devices,
+      message: connectSelectionMessage(selection.selection, printerName, selection.devices),
     };
   }
   const client = bambuddy ?? (env.BAMBUDDY_URL
@@ -193,14 +194,19 @@ export async function inspectOrSendPreparedConnect({ fileName, printerName, conf
 async function readConnectSelection({ printerName, filePath, fileName, selectPrinterImpl }) {
   try {
     const result = await selectPrinterImpl({ printerName, filePath, fileName });
-    if (result === 'selected' || result === 'ambiguous' || Object.hasOwn(selectionReasons, result)) return result;
+    const [code, ...names] = String(result ?? '').split('\u001f');
+    const devices = names.map((name) => name.trim()).filter(Boolean);
+    if (code === 'selected' || code === 'ambiguous' || Object.hasOwn(selectionReasons, code)) {
+      return { selection: code, devices };
+    }
   } catch {
-    return 'unavailable';
+    return { selection: 'unavailable', devices: [] };
   }
-  return 'unavailable';
+  return { selection: 'unavailable', devices: [] };
 }
 
-function connectSelectionMessage(result, printerName) {
+function connectSelectionMessage(selection, printerName, devices = []) {
+  const result = typeof selection === 'string' ? selection : selection.selection;
   if (result === 'not-requested') return CONNECT_MESSAGE;
   const target = '「' + printerName + '」';
   if (result === 'selected') {
@@ -208,6 +214,10 @@ function connectSelectionMessage(result, printerName) {
   }
   if (result === 'ambiguous') {
     return 'Connect 中有多台设备名为' + target + '。请在客户端核对实体机后再发送。';
+  }
+  if (result === 'device-unavailable' && devices.length) {
+    return '已请求 Connect 导入，但设备列表里没有' + target + '。Connect 中可选的设备：'
+      + devices.join('、') + '。请在工作台点选正确的名称后重新提交，或在本次发送窗口手动选择设备。';
   }
   return '已请求 Connect 导入，但未能确认自动选中' + target
     + '（' + selectionReasons[result] + '）。请在本次文件的发送窗口核对设备、打印盘和耗材后确认发送。';

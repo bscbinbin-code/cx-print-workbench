@@ -48,9 +48,14 @@ namespace CxPrint
 
             IAccessible menu = WaitFor(() => PrinterMenu(window));
             if (menu == null) return "menu-unavailable";
-            IAccessible[] devices = Descendants(menu).Where(element => Name(element) == printerName && Role(element) == MenuItem).ToArray();
+            string[] available = Descendants(menu)
+                .Where(element => Role(element) == MenuItem)
+                .Select(Name).Where(name => name.Length > 0).Distinct().ToArray();
+            IAccessible[] devices = Descendants(menu)
+                .Where(element => Role(element) == MenuItem && SameName(Name(element), printerName)).ToArray();
             if (devices.Length > 1) return "ambiguous";
-            if (devices.Length != 1 || !ClickMenuItem(menu, devices[0], printerName)) return "device-unavailable";
+            if (devices.Length != 1 || !ClickMenuItem(menu, devices[0], Name(devices[0])))
+                return "device-unavailable" + string.Concat(available.Select(name => "\u001f" + name));
 
             IAccessible selected = WaitFor(() => Named(dialog, Grouping, printerName + DropdownSuffix));
             return selected == null ? "selection-unconfirmed" : "selected";
@@ -115,6 +120,21 @@ namespace CxPrint
         private static IAccessible Named(IAccessible root, int role, params string[] names)
         {
             return Find(root, element => names.Contains(Name(element), StringComparer.Ordinal) && Role(element) == role);
+        }
+
+        // Connect shows device names as the account owner typed them. Compare
+        // case-insensitively and ignore repeated spaces so a name copied from
+        // the printer screen still matches the client's list.
+        private static bool SameName(string left, string right)
+        {
+            string normalizedLeft = NormalizeName(left);
+            return normalizedLeft.Length > 0 && normalizedLeft == NormalizeName(right);
+        }
+
+        private static string NormalizeName(string value)
+        {
+            string[] parts = (value ?? "").Split(new[] { ' ', '\t', '\u00a0' }, StringSplitOptions.RemoveEmptyEntries);
+            return string.Join(" ", parts).ToLowerInvariant();
         }
 
         private static IAccessible Unique(IAccessible root, int role, params string[] names)

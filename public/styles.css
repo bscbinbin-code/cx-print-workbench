@@ -373,3 +373,18 @@ dialog::backdrop { background: #20253050; backdrop-filter: blur(5px); }
 .stage[hidden] { display: none; }
 .camera-panel { display: grid; gap: 12px; }
 .camera-frame { width: 100%; height: auto; border-radius: 12px; }
+
+/* Task preparation progress: a bar plus a ticking clock so a slow slice is
+   visibly alive instead of looking stuck. */
+.prep-progress { display: grid; gap: 6px; margin: 8px 0 2px; }
+.prep-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.prep-stage { color: #111; font-weight: 600; }
+.prep-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; }
+.prep-track { position: relative; height: 8px; border-radius: 999px; background: #eee; overflow: hidden; }
+.prep-fill { height: 100%; border-radius: 999px; background: #111; transition: width .4s ease; }
+.prep-track.is-indeterminate .prep-fill { width: 35%; animation: prep-slide 1.2s ease-in-out infinite; }
+.prep-progress.is-waiting .prep-fill { background: #2f7d4f; }
+.prep-progress.is-waiting .prep-stage { color: #2f7d4f; }
+@keyframes prep-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
+.device-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; }
+.device-choices-status { color: var(--muted); }

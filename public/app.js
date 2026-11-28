@@ -473,6 +473,73 @@ function formatEta(seconds) {
   return hours ? hours + ' 小时 ' + minutes % 60 + ' 分钟' : minutes + ' 分钟';
 }
 
+const prepStages = [
+  { state: 'queued', label: '排队，等待后台开始', percent: 8 },
+  { state: 'slicing', label: '正在用 Bambu Studio 切片', percent: 40 },
+  { state: 'uploading', label: '正在上传到打印机', percent: 70 },
+  { state: 'handing_off', label: '正在交接 Bambu Connect', percent: 90 },
+];
+
+function elapsedText(since) {
+  const start = Date.parse(since);
+  if (!Number.isFinite(start)) return '';
+  const seconds = Math.max(0, Math.round((Date.now() - start) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return minutes ? minutes + ' 分 ' + rest + ' 秒' : rest + ' 秒';
+}
+
+// The preparation phases used to show only a line of text, so a slow slice was
+// indistinguishable from a stuck task. Always draw a bar plus a ticking clock.
+function createPrepProgress(job) {
+  const key = toKey(job.state);
+  if (finalStates.has(key)) return null;
+  const stage = prepStages.find((item) => item.state === key);
+  const wrap = node('div', 'prep-progress');
+  const head = node('div', 'prep-head');
+  head.append(node('span', 'prep-stage', stage ? stage.label : '等待后台回报'));
+  head.append(node('span', 'prep-elapsed', '已用时 ' + elapsedText(job.createdAt)));
+  wrap.append(head);
+  const track = node('div', 'prep-track' + (stage ? '' : ' is-indeterminate'));
+  const fill = node('div', 'prep-fill');
+  if (stage) fill.style.width = stage.percent + '%';
+  track.append(fill);
+  wrap.append(track);
+  return wrap;
+}
+
+function createHandoffHint() {
+  const wrap = node('div', 'prep-progress is-waiting');
+  const head = node('div', 'prep-head');
+  head.append(node('span', 'prep-stage', '已交给 Bambu Connect，等待你确认发送'));
+  wrap.append(head);
+  const track = node('div', 'prep-track');
+  const fill = node('div', 'prep-fill');
+  fill.style.width = '100%';
+  track.append(fill);
+  wrap.append(track);
+  return wrap;
+}
+
+function createDeviceChoices(job) {
+  if (!Array.isArray(job.deviceChoices) || !job.deviceChoices.length) return null;
+  const box = node('div', 'device-choices');
+  const status = node('span', 'device-choices-status', 'Connect 中的设备：');
+  box.append(status);
+  for (const name of job.deviceChoices) {
+    box.append(button(name, 'button-small button-outline', async () => {
+      status.textContent = '正在改用「' + name + '」…';
+      try {
+        await api(getPath('printers', job.printerId), 'PATCH', { name });
+        await reload(true);
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }));
+  }
+  return box;
+}
+
 function createJobRows(jobs) {
   if (!jobs.length) return [node('p', 'panel-empty', '还没有打印任务。')];
   return [...jobs]
@@ -485,6 +552,11 @@ function createJobRows(jobs) {
       heading.append(node('h3', 'job-title', job.modelName), status);
       row.append(heading, node('div', 'job-detail', [job.printerName, job.fileName].filter(Boolean).join(' · ')));
       if (job.message) row.append(node('div', 'job-message', job.message));
+      const prep = createPrepProgress(job);
+      if (prep) row.append(prep);
+      if (toKey(job.state) === 'handed_to_connect') row.append(createHandoffHint());
+      const choices = createDeviceChoices(job);
+      if (choices) row.append(choices);
       if (Number.isFinite(job.progress)) {
         const percent = Math.min(100, Math.max(0, Math.round(job.progress)));
         const line = node('div', 'progress-line');
@@ -759,16 +831,74 @@ function confirmDeleteModel(model) {
     () => api(getPath('models', model.id), 'DELETE'), closeDialog, () => openManage(model.id));
 }
 
+function accountDevicePicker({ name, model }) {
+  const box = node('div', 'account-picker');
+  const status = node('p', 'muted', '直接用 Bambu Connect 里已登录的账号读取，不需要再输密码。');
+  const list = node('div', 'cloud-devices');
+  const readButton = button('从 Bambu Connect 读取设备', 'button-outline', async () => {
+    list.replaceChildren();
+    readButton.disabled = true;
+    status.textContent = '正在读取 Bambu Connect 的登录账号…';
+    try {
+      const data = await api('/api/bambu/devices', 'POST', {});
+      status.textContent = '读取到 ' + data.devices.length + ' 台设备，点一台填进上面的名称和机型。';
+      for (const device of data.devices) {
+        const online = device.online === true ? '在线' : device.online === false ? '离线' : '状态未知';
+        const item = button(
+          device.name + ' · ' + (device.model || '机型未知') + ' · ' + online,
+          'button-small button-outline',
+          () => {
+            name.value = device.name;
+            if (device.model) model.value = device.model;
+            status.textContent = '已填入「' + device.name + '」，确认后点保存。';
+          },
+        );
+        list.append(item);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      readButton.disabled = false;
+    }
+  });
+  box.append(
+    node('p', 'muted', '从 Connect 已登录账号读取（可选）：列出账号下的设备，点选即可'),
+    readButton,
+    status,
+    list,
+  );
+  return box;
+}
+
 function openPrinter(printerId, afterSave = closeDialog) {
   const printer = dashboard.printers.find(({ id }) => sameId(id, printerId));
   const live = dashboard.channel === 'bambuddy';
-  const name = textInput('例如：P1S-01', printer?.name ?? '', { required: true });
+  const name = textInput('与 Connect 设备列表里的名称一致', printer?.name ?? '', { required: true });
+  const nameOptions = [...new Set([
+    ...(dashboard.printers ?? []).map((item) => item.name).filter(Boolean),
+    ...(dashboard.jobs ?? []).flatMap((job) => job.deviceChoices ?? []),
+  ])];
+  let nameList = null;
+  if (nameOptions.length) {
+    const listId = 'printer-name-options';
+    name.setAttribute('list', listId);
+    nameList = node('datalist');
+    nameList.id = listId;
+    for (const option of nameOptions) {
+      const item = node('option');
+      item.value = option;
+      nameList.append(item);
+    }
+  }
   const model = textInput('例如：P1S', printer?.model ?? '', { required: true });
   const ipAddress = textInput(printer ? '留空保留现有地址' : '打印机局域网地址', printer?.ipAddress ?? '', { required: live && !printer });
   const serialNumber = textInput(printer ? '留空保留现有序列号' : '打印机序列号', printer?.serialNumber ?? '', { required: live && !printer });
   const accessCode = textInput(printer ? '留空保留现有访问码' : '设备 LAN 访问码', '', { type: 'password', required: live && !printer });
   const form = node('form', 'form');
   form.append(field('打印机名称', name), field('机型', model));
+  if (nameList) form.append(nameList);
+  if (!live) form.append(accountDevicePicker({ name, model }));
+  form.append(node('p', 'muted', '名称要和 Bambu Connect 里显示的一致；大小写和多余空格会自动忽略。提交后如果没匹配到，任务栏会列出 Connect 里的可选设备，点一下即可改用。'));
   if (live) form.append(field('局域网地址', ipAddress), field('设备序列号', serialNumber), field('LAN 访问码', accessCode));
   form.append(formActions('保存'));
   form.addEventListener('submit', mutate(async () => {

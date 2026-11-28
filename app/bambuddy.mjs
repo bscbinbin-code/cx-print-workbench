@@ -15,6 +15,16 @@ const knownModels = new Set([
 
 const presetSources = ['local', 'standard', 'cloud', 'orca_cloud'];
 
+// Same-family models that share kinematics and build volume. A project sliced
+// for one can still be printed on the other, but the machine profile differs
+// (auxiliary/chamber fans, enclosure), so callers must warn instead of treating
+// the file as prepared for the target machine.
+const compatibleModelGroups = [['P1P', 'P1S']];
+
+export function modelsCompatible(left, right) {
+  return compatibleModelGroups.some((group) => group.includes(left) && group.includes(right));
+}
+
 function adapterError(message, statusCode, uncertain = false) {
   return Object.assign(new Error(message), { statusCode, uncertain });
 }
@@ -90,7 +100,7 @@ function validateTarget(file, model, embeddedPrinter, label) {
   ].filter(Boolean);
   if (!model) throw adapterError('Bambuddy 未识别目标打印机型号，请先配置设备型号。', 409);
   if (!findings.length) throw adapterError('无法核对' + label + '的机型，请在 Bambu Studio 中保存对应设备的完整 3MF 项目。', 409);
-  if (findings.some((found) => found !== model)) {
+  if (findings.some((found) => found !== model && !modelsCompatible(found, model))) {
     throw adapterError(label + '的机型与目标打印机不匹配，请检查文件关联。', 409);
   }
 }

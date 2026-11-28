@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createBambuddy } from './bambuddy.mjs';
+import { createBambuddy, modelsCompatible } from './bambuddy.mjs';
 
 const settings = {
   preferred_slicer: 'bambu_studio', default_vibration_cali: false, default_layer_inspect: true,
@@ -168,4 +168,21 @@ test('checks the expected printer, file and printed plate before accepting compl
     assert.equal((await adapter.getJob('99', { ...expected, ...mismatch })).state, 'unknown');
   }
   assert.deepEqual(await adapter.getJob('99', expected), { state: 'completed', progress: 100 });
+});
+
+test('limits the interchangeable model groups to the P1 family', () => {
+  assert.equal(modelsCompatible('P1P', 'P1S'), true);
+  assert.equal(modelsCompatible('P1S', 'P1P'), true);
+  assert.equal(modelsCompatible('P1P', 'P1P'), true);
+  assert.equal(modelsCompatible('P1P', 'X1C'), false);
+  assert.equal(modelsCompatible('A1', 'A1MINI'), false);
+  assert.equal(modelsCompatible(null, 'P1P'), false);
+});
+
+test('accepts a P1S project on a P1P while still rejecting an unrelated model', async () => {
+  const p1p = fakeBambuddy({ '/api/v1/printers/7': { ...printer, model: 'C11' } });
+  assert.equal((await p1p.adapter.enqueue({ fileId: '42', printerId: '7', plate: 2 })).id, '99');
+
+  const x1c = fakeBambuddy({ '/api/v1/printers/7': { ...printer, model: 'X1C' } });
+  await assert.rejects(x1c.adapter.enqueue({ fileId: '42', printerId: '7', plate: 2 }), { statusCode: 409 });
 });
