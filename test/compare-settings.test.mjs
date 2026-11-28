@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareProjectSettings } from '../app/compare-settings.mjs';
+import { inspectThreeMf } from '../app/three-mf.mjs';
 import { project3mf, sampleSettings } from './project-3mf.mjs';
 
 function project(settings = sampleSettings, plates = [1], sliceIndexes = []) {
@@ -177,4 +178,25 @@ test('rejects slice metadata without exactly one selected plate of G-code', () =
     assert.equal(result.ok, false);
     assert.equal(result.differences[0].field, 'gcode');
   }
+});
+
+test('inspectThreeMf extracts declaredMaterials and per-plate slice materials', () => {
+  const bytes = project3mf({
+    settings: { ...sampleSettings, filament_type: ['PLA', 'PETG'], filament_colour: ['#FFFFFF', '#112233'] },
+    plates: [1, 2],
+    predictions: { 1: 60, 2: 90 },
+    filaments: {
+      1: '<filament id="1" type="PLA" color="#FFFFFF"/>',
+      2: '<filament id="2" type="PETG" color="#112233"/>',
+    },
+  });
+  const info = inspectThreeMf(bytes);
+  assert.deepEqual(info.declaredMaterials, [
+    { id: 1, type: 'PLA', color: '#FFFFFF' },
+    { id: 2, type: 'PETG', color: '#112233' },
+  ]);
+  assert.deepEqual(info.plateMaterials, {
+    1: [{ id: 1, type: 'PLA', color: '#FFFFFF' }],
+    2: [{ id: 2, type: 'PETG', color: '#112233' }],
+  });
 });

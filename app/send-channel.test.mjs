@@ -103,6 +103,60 @@ test('the default channel is Connect and does not call Bambuddy or the demo time
     assert.equal(unavailable.status, 'handed_to_connect');
     assert.equal(unavailable.selection, 'unavailable');
     assert.match(unavailable.message, /未能确认自动选中「目标设备」/);
+    const disabledSend = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '目标设备',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => 'selected\u001f目标设备\u001fdisabled\u001fPLA / Ext · ABS-GF',
+    });
+    assert.equal(disabledSend.selection, 'selected');
+    assert.equal(disabledSend.sendButtonState, 'disabled');
+    assert.equal(disabledSend.supplySummary, 'PLA / Ext · ABS-GF');
+    assert.match(disabledSend.message, /「发送」按钮当前不可用/);
+    const minimized = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '目标设备',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => 'window-minimized',
+    });
+    assert.equal(minimized.selection, 'window-minimized');
+    assert.match(minimized.message, /最小化状态/);
+    const supplyMismatch = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '目标设备',
+      materials: { used: [{ id: 1, type: 'PLA', color: '#FFFFFF' }] },
+      printerTrays: [{ label: '外置', state: 'loaded', material: 'ABS-GF' }],
+      openImpl: async () => {},
+      selectPrinterImpl: async (opts) => {
+        assert.deepEqual(opts.materials, ['PLA']);
+        return 'selected\u001f目标设备\u001fdisabled\u001fPLA / ?\u001fmismatch\u001fExt · ABS-GF';
+      },
+    });
+    assert.equal(supplyMismatch.supplyState, 'mismatch');
+    assert.deepEqual(supplyMismatch.supplyChoices, ['Ext · ABS-GF']);
+    assert.match(supplyMismatch.message, /所需材质（PLA）不匹配/);
+    assert.match(supplyMismatch.message, /实机当前装料：外置 ABS-GF/);
+
+    const declaredFallback = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '目标设备',
+      materials: { count: 1, used: [], declaredTypes: ['PETG'] },
+      openImpl: async () => {},
+      selectPrinterImpl: async (opts) => {
+        assert.deepEqual(opts.materials, ['PETG']);
+        return 'selected\u001f目标设备\u001fready\u001fPETG\u001fmatched\u001f';
+      },
+    });
+    assert.equal(declaredFallback.sendButtonState, 'ready');
+    assert.equal(declaredFallback.supplyState, 'matched');
     const missing = await sendSlicedFile({
       channel: 'connect',
       filePath: path.join(dir, 'missing.gcode.3mf'),
@@ -139,6 +193,7 @@ test('Connect handoff stays out of printing and completed', async () => {
     const opened = [];
     const sentPaths = [];
     const selections = [];
+    const emittedEvents = [];
     let polls = 0;
     const runner = createJobRunner({
       store,
@@ -152,6 +207,7 @@ test('Connect handoff stays out of printing and completed', async () => {
             name: input.name,
             jobId: input.jobId,
             printerName: input.printerName,
+            materials: input.materials,
             openImpl: async (url) => { opened.push(url); },
             selectPrinterImpl: async (target) => {
               selections.push(target);
@@ -164,6 +220,8 @@ test('Connect handoff stays out of printing and completed', async () => {
       mode: 'live',
       channel: 'connect',
       sliceFile: copySlice,
+      capture: async () => ({ bytes: Buffer.from('fake-jpeg'), type: 'image/jpeg', capturedAt: new Date().toISOString() }),
+      onEvent: (type, payload) => emittedEvents.push({ type, payload }),
     });
     await runner.run(store.get().jobs[0]);
     const job = store.get().jobs[0];
@@ -180,19 +238,37 @@ test('Connect handoff stays out of printing and completed', async () => {
       printerName: '试验设备二号',
       fileName: '支架 #1 [job-1].gcode.3mf',
       filePath: path.resolve(sentPaths[0]),
+      materials: [],
     }]);
     assert.equal(polls, 0);
     const observedAt = new Date(Date.parse(job.handedOffAt) + 1000).toISOString();
     runner.observe('other-printer', { online: true, observedAt, status: 'running', file: job.sliceFilename });
     runner.observe('p', { online: true, observedAt, status: 'running', file: 'different-job.gcode.3mf' });
     assert.equal(store.get().jobs[0].state, 'handed_to_connect');
-    runner.observe('p', { online: true, observedAt, status: 'running', file: job.sliceFilename, taskId: 'task-from-printer', progress: 28 });
+    runner.observe('p', { online: true, observedAt, status: 'prepare', file: job.sliceFilename, taskId: 'task-from-printer' });
+    assert.equal(store.get().jobs[0].state, 'preparing');
+    assert.equal(store.get().jobs[0].deviceTaskId, 'task-from-printer');
+    assert.equal(store.get().jobs[0].startedAt, null);
+    runner.observe('p', { online: true, observedAt, status: 'finish', taskId: 'task-from-printer' });
+    assert.equal(store.get().jobs[0].state, 'preparing');
+    runner.observe('p', { online: true, observedAt, status: 'running', file: job.sliceFilename, taskId: 'task-from-printer', progress: 28, remainingSeconds: 60 });
     assert.equal(store.get().jobs[0].state, 'printing');
     assert.equal(store.get().jobs[0].progress, 28);
+    assert.equal(emittedEvents.some(e => e.type === 'job_started'), true);
+    runner.observe('p', { online: false, observedAt });
+    runner.observe('p', { online: true, observedAt, status: 'running', taskId: 'task-from-printer', progress: 28, remainingSeconds: 60 });
+    assert.equal(emittedEvents.filter(e => e.type === 'job_started').length, 1);
+    runner.checkOverdueConnectJobs(Date.parse(observedAt) + 120 * 1000);
+    assert.equal(emittedEvents.some(e => e.type === 'job_overdue_check'), true);
+    runner.observe('p', { online: true, observedAt: new Date(Date.parse(observedAt) + 130 * 1000).toISOString(), status: 'running', taskId: 'task-from-printer', progress: 99, remainingSeconds: 0 });
+    assert.match(store.get().jobs[0].message, /每 5 分钟复查一次/);
     runner.observe('p', { online: true, observedAt, status: 'finish', file: job.sliceFilename, taskId: 'another-task' });
     assert.equal(store.get().jobs[0].state, 'printing');
     runner.observe('p', { online: true, observedAt, status: 'finish', taskId: 'task-from-printer' });
     assert.equal(store.get().jobs[0].state, 'completed');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(store.get().jobs[0].photoType, 'image/jpeg');
+    assert.equal(emittedEvents.some(e => e.type === 'job_completed' && e.payload.photoAvailable === true), true);
     const blocked = [];
     const failing = createJobRunner({
       store,

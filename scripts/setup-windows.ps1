@@ -92,7 +92,9 @@ function Install-BambuApp([string]$Name, [string]$Uri, [string]$Sha256) {
     Write-Host "Downloading and opening the official $Name installer. Complete the vendor window to continue."
     Get-CheckedDownload $Uri $installer $Sha256
     $process = Start-Process -FilePath $installer -PassThru -Wait
-    if ($process.ExitCode -ne 0) { throw "$Name installer exited with code $($process.ExitCode)." }
+    if ($process.ExitCode -ne 0) {
+        throw "$Name installer exited with code $($process.ExitCode). Re-run setup in an interactive Windows desktop session or run the installer directly: $installer"
+    }
 }
 
 function Save-StudioSetting([string]$Path) {
@@ -117,9 +119,16 @@ try {
     $connect = Find-Connect
     $lockHash = (Get-FileHash -LiteralPath (Join-Path $repo 'package-lock.json') -Algorithm SHA256).Hash
     $dependencyStamp = Join-Path $runtime 'dependencies.sha256'
-    $dependenciesReady = (Test-Path -LiteralPath $dependencyStamp -PathType Leaf) -and
-        ((Get-Content -LiteralPath $dependencyStamp -Raw).Trim() -eq $lockHash) -and
-        (Test-Path -LiteralPath (Join-Path $repo 'node_modules\mqtt\package.json') -PathType Leaf)
+    $requiredModules = @(
+        'node_modules\mqtt\package.json',
+        'node_modules\basic-ftp\package.json',
+        'node_modules\bambu-printer-mcp\package.json',
+        'node_modules\@modelcontextprotocol\sdk\package.json'
+    )
+    $allModulesPresent = ($requiredModules | Where-Object { -not (Test-Path -LiteralPath (Join-Path $repo $_) -PathType Leaf) }).Count -eq 0
+    $stampMatches = (-not (Test-Path -LiteralPath $dependencyStamp -PathType Leaf)) -or
+        ((Get-Content -LiteralPath $dependencyStamp -Raw).Trim() -eq $lockHash)
+    $dependenciesReady = $allModulesPresent -and $stampMatches
 
     if ($CheckOnly) {
         [ordered]@{

@@ -4,20 +4,29 @@
 
 ## 当前开发与卡点
 
-已审查 GitHub main 的 05fa4d6 和 0400e28。合并了现场报告路径脱敏、准备阶段及计时、Connect 设备名候选和 512 MiB 上传支持。3MF 实际上传流式写盘，导入和切片复核按需读取 ZIP 元数据。Connect 名称比对允许大小写和连续空格差异，读回窗口中的实际名称后才记录选机成功。候选来自本次发送窗口，修正登记需要人为核对实体机。
+2026-11-28 工作台交互调整：移除独立大屏入口，设备看板保留在工作台；添加打印机时先扫描；准备状态不再记为开印，断线后同任务恢复不会重复发开印通知。以上改动尚需真实浏览器和设备验收。仍需核对扫描结果与既有设备的实体身份、Connect 唯一选机及逐槽读回，以及完整的开印到完工链路。
+
+最新用户需求是扫描后自动添加实体设备，按机型显示真实图片与实时监控，并让任务状态自动反映真实设备。已将设备卡片改为读取本机 Bambu Studio 的机型图片，扫描结果在新建设备时可直接添加并带入 IP、序列号，访问码仍需在设备侧获取。未知任务改为显示待确认，过期交接归入历史。图像接口、新增设备流程和摄像头尚需在真实工作台与实体机验收。当前 4173 服务仍是旧进程，须在确认不会中断任务后重启加载新版。
+
+已审查 GitHub main 的 05fa4d6 和 0400e28，并完成一轮本地工程化与前端看板补强（详见 [本轮开发与接手文档](docs/dev-changes-handoff.md)）：
+- **局域网设备管理产品化**：网页支持在 `connect` 模式下直接录入/修改/清除局域网 IP、序列号、LAN 访问码与相机开关（独立存放在忽略目录的 `lan-targets.json`，接口不回显明文凭据），支持免重启热重载、`GET /api/monitor/discover` 多网卡 SSDP 扫描与 `POST /api/printers/:id/test-lan` 单机自检；`inspectLanConfig` 实现单机错误隔离并增加 `npm.cmd run diagnose` 诊断命令。
+- **Connect 交接与供料预检**：`connect-printer.cs` 放宽冷启动等待（25s）、使用 `AttachThreadInput` 改善从浏览器切窗抢焦点、默认机已匹配时免重选保留映射、并新增 `npm.cmd run connect:inspect` 只读弹窗探针；3MF 导入提取 `declaredMaterials` / `plateMaterials`，提交弹窗「选择打印机」在监控在线时直接展示实机装料并拦截明显错料。
+- **监控富卡片与通知底座**：`lan-monitor.mjs` 补齐目标温度、双喷嘴、风扇百分比、速度、仓灯、Wi-Fi、阶段中文（`stageLabel`）、AMS 单元分组与激活槽位；前端看板升级为 `ha-bambulab` 风格富卡片（含机型轮廓、内嵌实时画面与快捷配置入口）；新增 `GET /api/notifications?after=0` 统一事件流，支持 `preparing` 状态与 5 分钟超期复查文案保留。
+- **前端模块化、真实看板重整与前后端契约对齐**：`public/app.js` 拆分为原生 ES 模块 `public/ui-kit.js`、`public/fleet.js`（引入 `ha-bambulab` 风格矢量 SVG 机型图、3D SVG AMS 料盘与实时相机封面切换，不再用简单灰色矩形 div；筛选隐藏卡片自动停止内嵌相机轮询 `syncHiddenCardCameras`）、`public/app.js`（移除顶部重复打印机框、区分进行中/待 Connect 确认/已结束记录与可折叠历史、去掉未开启实验模式时自相矛盾的「发送到 Connect」假按钮，并在 `openPrinter` 恢复「测试连接与相机」与新增二次确认删机；修复 `serial`→`serialNumber`、`PUT /mappings/:printerId`、整数盘号 `normalizePlates`、`confirmed: true` 与不强制前置绑定即可打印）；`/monitor` 支持隐藏操作区的只读大屏视图；新增 `POST /api/jobs/:id/resolve`、`DELETE /api/jobs/:id`、`POST /api/jobs/clear-history`、`DELETE /api/printers/:id` 及旧版 `.3mf` 材质启动回填 `backfillFileMaterials`；`knownModel` 抽离到 `app/models.mjs`。
 
 | 优先级 | 卡点 | 通过条件 |
 | --- | --- | --- |
 | P0 | 朋友电脑曾在安装官方 Connect 时遇到安装器报错。大模型也曾触发旧版 100 MiB 限制。 | 在该电脑的交互会话完成官方安装和登录，核对导入协议就绪，并用实际工程验收导入与 Studio 切片。 |
-| P0 | Connect 跨机预选、料槽映射和最终发送。重选设备曾清空映射，现场 PLA 任务的外置槽报告 ABS-GF。 | 用确认空盘且装料匹配的短样件，让 Connect 默认机与网页目标不同。逐项读回文件、盘、实体机和实际供料，记录用户在官方窗口最终发送与目标机真实开印。同名设备保持阻塞。 |
-| P0 | 未配置本机局域网监控，当前任务也缺少硬件回执。 | 绑定代表机型并保持 Handy 在线，先验证真机 TLS/MQTT，再分别取得两类相机新帧。凭同一实体机的文件或任务标识匹配本次开印，跟踪至完工并取得照片。 |
+| P0 | Connect 跨机预选、料槽映射和最终发送。重选设备曾清空映射，现场 PLA 任务的外置槽报告 ABS-GF。 | 用确认空盘且装料匹配的短样件，让 Connect 默认机与网页目标不同。用 `connect:inspect` 校准供料弹窗树，逐项读回文件、盘、实体机和实际供料，记录用户在官方窗口最终发送与目标机真实开印。同名设备保持阻塞。 |
+| P0 | 未配置本机局域网监控，当前任务也缺少硬件回执。 | 在网页绑定代表机型并保持 Handy 在线，先验证真机 TLS/MQTT（`test-lan`），再分别取得两类相机新帧。凭同一实体机的文件或任务标识匹配本次开印，跟踪至完工并取得照片。 |
 | P1 | P1P/P1S 跨机型只有上游代码改动，缺少源工艺、喷嘴和硬件差异的双向实测。 | 暂按精确机型匹配。评估前先用目标机预设准备文件，再验证两机独立开印。 |
 | P1 | P7 代点发送及无人值守尚缺现场证据。 | 正确装料后，在交互会话独立验收一次授权、普通发送和开印回执。官方强制确认由用户完成，失焦、最小化和锁屏分别记录。 |
-| 后续 | QQ、DeepSeek Harness 和外网看板。 | 先取得真机事件与照片，再验证实际目标会话的图文投递。保留 Handy 和自动送印的方案取舍仍待确定，现行部署继续走官方 Connect。 |
+| P1 | `public/brand-logo.png` 体积偏大（约 1.22 MB）且旧通道历史参照模块（`bambuddy.mjs`、`ha-*.mjs`、`basic-ftp` 等）仍保留在仓内以支撑回归测试。 | 后续确认不再保留历史对照后可统一归档旧通道及依赖，并用外部压缩工具优化 Logo 静态资源体积。 |
+| 后续 | QQ 主动投递、DeepSeek Harness 和外网看板。 | 先取得真机事件与照片，再由 QQ 发送端消费 `/api/notifications` 验证目标会话图文投递。保留 Handy 和自动送印的方案取舍仍待确定，现行部署继续走官方 Connect。 |
 
 设备候选沿用现有 Windows 无障碍接口。GitHub 提交中直接读取 Connect 加密登录会话的实现未纳入工作台。
 
-本轮通过语法检查、55 项自动化测试和 Connect 助手编译。合成的 101 MiB 3MF 通过正常上传 API 导入，保存后的 SHA-256 与原件一致，第 2 盘可读回。超限声明返回 HTTP 413。大文件尚未使用真实 Studio 切片，新的 Connect 预选逻辑尚未用双机实测。
+本轮通过语法检查（`npm.cmd run check`）、**76 项自动化测试**（含 [test/frontend.test.mjs](test/frontend.test.mjs) 中的 12 项测试：覆盖 DOM 组件与直接请求真实回环 `server.mjs` 的添机/映射/交接解决/清理历史闭环，以及 [test/demo.test.mjs](test/demo.test.mjs) 新增的 `DELETE /api/printers/:id` 与旧 3MF 启动回填集成测试）和 Connect 助手编译。合成的 101 MiB 3MF 通过正常上传 API 导入，保存后的 SHA-256 与原件一致，第 2 盘可读回。超限声明返回 HTTP 413。大文件尚未使用真实 Studio 切片，新的 Connect 预选逻辑、富卡片真机字段及多网卡发现尚未用实体机或真实桌面浏览器 UI 实测。
 
 ## 现场证据
 

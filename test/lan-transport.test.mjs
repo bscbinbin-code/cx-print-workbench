@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { createLanTransport } from '../app/lan-transport.mjs';
+import { createLanTransport, probeLanMqtt } from '../app/lan-transport.mjs';
 
 const first = { host: '192.0.2.10', serial: 'FIXTURE01', accessCode: 'fixture-only' };
 const second = { host: '192.0.2.11', serial: 'FIXTURE02', accessCode: 'fixture-only' };
@@ -123,4 +123,54 @@ test('malformed targets cannot become printer subscriptions', () => {
   assert.throws(() => transport.attach('topic', { ...first, serial: 'FIXTURE01/+' }));
   assert.throws(() => transport.attach('certificate', { ...first, ca: '' }));
   assert.deepEqual(clients, []);
+});
+
+test('maps network refusal, timeout and unreachable errors to redacted offline reasons', t => {
+  const { transport, clients, states } = fixture();
+  t.after(() => transport.close());
+  transport.attach('first', first);
+  clients[0].client.emit('error', Object.assign(new Error('connect ECONNREFUSED 192.0.2.10:8883'), { code: 'ECONNREFUSED' }));
+  assert.deepEqual(states.at(-1), ['first', 'offline', 'mqtt_connection_refused']);
+  transport.attach('second', second);
+  clients[1].client.emit('error', Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+  assert.deepEqual(states.at(-1), ['second', 'offline', 'mqtt_timeout']);
+});
+
+test('supports hot replace/detach and one-shot probeLanMqtt verification', async t => {
+  const { transport, clients, reports } = fixture();
+  t.after(() => transport.close());
+  transport.attach('first', first);
+  transport.replace('first', { ...first, host: '192.0.2.55' });
+  assert.equal(clients.length, 2);
+  assert.equal(clients[1].config.host, '192.0.2.55');
+  clients[0].client.report('device/FIXTURE01/report', '{"print":{"gcode_state":"IDLE"}}');
+  assert.equal(reports.length, 0);
+  clients[1].client.report('device/FIXTURE01/report', '{"print":{"gcode_state":"IDLE"}}');
+  assert.equal(reports.length, 1);
+  assert.equal(transport.detach('first'), true);
+  assert.equal(transport.detach('first'), false);
+
+  const probeOk = await probeLanMqtt({
+    ...first,
+    ca: Buffer.from('fixture CA'),
+    connectImpl() {
+      const client = new FakeMqtt();
+      queueMicrotask(() => client.report('device/FIXTURE01/report', '{"print":{"gcode_state":"IDLE"}}'));
+      return client;
+    },
+  });
+  assert.equal(probeOk.ok, true);
+  assert.equal(probeOk.state, 'idle');
+
+  const probeDenied = await probeLanMqtt({
+    ...first,
+    ca: Buffer.from('fixture CA'),
+    connectImpl() {
+      const client = new FakeMqtt();
+      queueMicrotask(() => client.emit('error', Object.assign(new Error('bad password'), { code: 5 })));
+      return client;
+    },
+  });
+  assert.equal(probeDenied.ok, false);
+  assert.equal(probeDenied.reason, 'mqtt_access_denied');
 });

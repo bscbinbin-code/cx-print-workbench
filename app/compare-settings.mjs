@@ -95,15 +95,20 @@ function readProject({ entries, readEntry }, materialPlate = null) {
 function readMaterials(raw, settings, plate) {
   const xml = raw?.toString('utf8') ?? '';
   const block = [...xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/gi)]
-    .map(match => match[1]).find(value => value.match(/key="index"\s+value="(\d+)"/)?.[1] === String(plate));
+    .map(match => match[1]).find(value => value.match(/key=["']index["']\s+value=["'](\d+)["']/)?.[1] === String(plate));
+  const declaredTypes = Array.isArray(settings?.filament_type)
+    ? settings.filament_type.map(item => String(item ?? '').trim()).filter(Boolean)
+    : [];
   const count = settings?.filament_type?.length ?? settings?.filament_settings_id?.length;
-  if (!block || !Number.isInteger(count) || count < 1 || count > 256) return null;
+  if (!block || !Number.isInteger(count) || count < 1 || count > 256) {
+    return declaredTypes.length ? { count: declaredTypes.length, used: [], declaredTypes } : null;
+  }
   const used = [...block.matchAll(/<filament\s+([^>]+)>/gi)].map(match => {
-    const attrs = Object.fromEntries([...match[1].matchAll(/([\w]+)="([^"]*)"/g)].map(a => [a[1], a[2]]));
+    const attrs = Object.fromEntries([...match[1].matchAll(/([\w]+)=["']([^"']*)["']/g)].map(a => [a[1], a[2]]));
     return { id: Number(attrs.id), type: attrs.type, color: attrs.color };
   });
   if (used.some(m => !Number.isInteger(m.id) || m.id < 1 || m.id > count)) return null;
-  return { count, used };
+  return { count, used, ...(declaredTypes.length ? { declaredTypes } : {}) };
 }
 
 function readPredictions(raw) {

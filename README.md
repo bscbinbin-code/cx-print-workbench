@@ -4,11 +4,12 @@
 
 Windows 本地网页负责选模型、选实体机和监控。后台用 Bambu Studio CLI 切片，校验后交给 Bambu Connect，用户在官方窗口完成最终确认。监控独立通过局域网读取，保留打印机现有官方云连接和 Bambu Handy。
 
-## Windows 公测 v0.2.0-beta.1
+## Windows 公测 v0.2.0-beta.2
 
-- [下载完整测试包 ZIP](https://github.com/bscbinbin-code/cx-print-workbench/archive/refs/tags/v0.2.0-beta.1.zip)，完整解压后运行 `setup-windows.cmd`。也可以检出同名 Git 标签，走同一入口。首次安装可能需要处理拓竹官方安装窗口。 [部署指南](docs/quickstart.md)
+- [下载完整测试包 ZIP](https://github.com/bscbinbin-code/cx-print-workbench/archive/refs/tags/v0.2.0-beta.2.zip)，完整解压后运行 `setup-windows.cmd`。也可以检出同名 Git 标签，走同一入口。首次安装可能需要处理拓竹官方安装窗口。 [部署指南](docs/quickstart.md)
+- 此版本包含尚待真实打印机验收的监控与 Connect 交接改动。发送前请在 Connect 核对实际设备、打印盘和料槽。 [当前卡点](PROJECT_CONTEXT.md)
 - 在 Connect 登录自己的账号并确认设备，在工作台添加打印机和自己的 3MF。目前可试用切片、官方交接和独立只读监控。P7 代点发送试验默认关闭。
-- 查看设备状态用工作台底部或 [只读监控](http://127.0.0.1:4173/monitor)。设置本机设备绑定后可调用同一套 [监控 API 和 CLI](docs/lan-monitor.md)。
+- 在工作台查看设备状态。设置本机设备绑定后可调用同一套 [监控 API 和 CLI](docs/lan-monitor.md)。
 
 ## 给部署 Agent
 

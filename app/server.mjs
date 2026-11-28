@@ -1,16 +1,19 @@
 import { createLanMonitor } from './lan-monitor.mjs';
+import { discoverLanPrinters } from './lan-discovery.mjs';
+import { createNotificationQueue } from './notifications.mjs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { isIP } from 'node:net';
 import { readFileSync, writeFileSync, existsSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
-import { createBambuddy, knownModel } from './bambuddy.mjs';
+import { knownModel } from './models.mjs';
 import { checkConnectReadiness, inspectOrSendPreparedConnect, selectedChannel, sendSlicedFile } from './send-channel.mjs';
 import { connectTrackingFilename, createJobRunner, isActiveJob, problem } from './jobs.mjs';
 import { createStudioSlice } from './studio-slicer.mjs';
@@ -75,17 +78,26 @@ if (channel === 'connect') {
   }
   dispatch = {
     send(input) {
+      const monitored = monitor?.dashboard(store.get().connectPrinters ?? []);
+      const rawTrays = monitored?.details?.[input.printerId]?.trays ?? [];
+      const pickedSlots = new Set((input.selectedMaterials ?? []).map((item) => String(item?.slotCode ?? '').trim()).filter(Boolean));
+      const printerTrays = pickedSlots.size
+        ? [...rawTrays.filter((t) => pickedSlots.has(String(t?.label ?? t?.slotCode ?? '').trim())), ...rawTrays.filter((t) => !pickedSlots.has(String(t?.label ?? t?.slotCode ?? '').trim()))]
+        : rawTrays;
       return enqueueConnect(() => sendSlicedFile({
         channel: 'connect',
         filePath: input.path,
         name: input.name,
         jobId: input.jobId,
         printerName: input.printerName,
+        materials: input.materials,
+        printerTrays,
       }));
     },
     inspectOrSend(input) { return enqueueConnect(() => inspectOrSendPreparedConnect(input)); },
   };
 } else if (channel === 'bambuddy') {
+  const { createBambuddy } = await import('./bambuddy.mjs');
   device = createBambuddy({
     baseUrl: process.env.BAMBUDDY_URL || 'http://127.0.0.1:8000',
     apiKey: process.env.BAMBUDDY_API_KEY,
@@ -108,12 +120,29 @@ if (channel === 'connect') {
   writeSync(2, '发单通道未配置，不能改用演示计时。\n');
   process.exit(1);
 }
+const notifications = createNotificationQueue();
+const testingLan = new Map();
 const monitor = createLanMonitor({
+  storedTargets: store.readLanTargets(),
   onObservation: (id, detail) => runner.observe(id, detail),
+  onEvent: (event) => {
+    if (['filament_alert', 'printer_error', 'device_offline'].includes(event.type)) {
+      const printer = (store.get().connectPrinters ?? []).find(item => item.id === event.printerId);
+      notifications.push(event.type, {
+        printerId: event.printerId,
+        printerName: printer?.name ?? null,
+        observedAt: event.observedAt,
+        taskId: event.taskId,
+        taskName: event.taskName,
+        errors: event.errors,
+      });
+    }
+  },
 });
 const runner = createJobRunner({
   store, device, dispatch, pollMs, mode, channel, capture: id => monitor.capture(id),
   sliceFile: createStudioSlice(process.env.CXPRINT_SLICER),
+  onEvent: (type, payload) => notifications.push(type, payload),
 });
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const STATIC_FILES = {
@@ -121,6 +150,8 @@ const STATIC_FILES = {
   '/monitor': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/ui-kit.js': ['ui-kit.js', 'text/javascript; charset=utf-8'],
+  '/fleet.js': ['fleet.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
   '/brand-logo.png': ['brand-logo.png', 'image/png'],
 };
@@ -136,6 +167,20 @@ const server = http.createServer(async (request, response) => {
       throw problem(403, '请从本机应用页面执行此操作。');
     }
     const path = url.pathname;
+    const imageRoute = /^\/api\/printer-images\/([\w-]+)$/.exec(path);
+    if (method === 'GET' && imageRoute) {
+      const model = knownModel(imageRoute[1]);
+      const filenames = {
+        X1: 'X1', X1C: 'X1 Carbon', X1E: 'X1E', X2D: 'X2D', P1P: 'P1P', P1S: 'P1S',
+        P2S: 'P2S', A1: 'A1', A1MINI: 'A1 mini', A2L: 'A2L',
+        H2D: 'H2D', H2DPRO: 'H2D Pro', H2S: 'H2S', H2C: 'H2C', H3C: 'H3C',
+      };
+      const slicer = process.env.CXPRINT_SLICER;
+      if (!model || !filenames[model] || !slicer) throw problem(404, '未找到该机型图片。');
+      const imagePath = join(dirname(slicer), 'resources', 'profiles', 'BBL', 'Bambu Lab ' + filenames[model] + '_cover.png');
+      if (!existsSync(imagePath)) throw problem(404, '本机 Bambu Studio 没有该机型图片。');
+      return reply(response, 200, readFileSync(imagePath), 'image/png');
+    }
     const staticFile = Object.hasOwn(STATIC_FILES, path) ? STATIC_FILES[path] : null;
     if (method === 'GET' && staticFile) {
       const [file, type] = staticFile;
@@ -146,10 +191,31 @@ const server = http.createServer(async (request, response) => {
     if (method === 'GET' && path === '/api/monitor') {
       return json(response, 200, monitor.dashboard(store.get().connectPrinters ?? []));
     }
+    if (method === 'GET' && path === '/api/monitor/discover') {
+      const devices = await discoverLanPrinters();
+      return json(response, 200, { devices });
+    }
     if (method === 'GET' && path === '/api/monitor/events') {
       const after = Number(url.searchParams.get('after') ?? 0);
       if (!Number.isSafeInteger(after) || after < 0) throw problem(400, '事件游标无效。');
       return json(response, 200, { events: monitor.events(after) });
+    }
+    if (method === 'GET' && path === '/api/notifications') {
+      const after = Number(url.searchParams.get('after') ?? 0);
+      if (!Number.isSafeInteger(after) || after < 0) throw problem(400, '通知游标无效。');
+      return json(response, 200, { events: notifications.list(after) });
+    }
+    const testLanRoute = /^\/api\/printers\/([\w-]+)\/test-lan$/.exec(path);
+    if (method === 'POST' && testLanRoute) {
+      const printers = await upstream(() => device.listPrinters());
+      const printer = printers.find(item => item.id === testLanRoute[1]);
+      if (!printer) throw problem(404, '找不到该打印机。');
+      let pending = testingLan.get(printer.id);
+      if (!pending) {
+        pending = monitor.testPrinter(printer).finally(() => testingLan.delete(printer.id));
+        testingLan.set(printer.id, pending);
+      }
+      return json(response, 200, await pending);
     }
     const statusRoute = /^\/api\/printers\/([\w-]+)\/status$/.exec(path);
     if (method === 'GET' && statusRoute) {
@@ -162,7 +228,12 @@ const server = http.createServer(async (request, response) => {
     if (method === 'GET' && cameraRoute) {
       const registered = store.get().connectPrinters ?? [];
       if (!registered.some(printer => printer.id === cameraRoute[1])) throw problem(404, '找不到该打印机。');
-      const frame = await monitor.capture(cameraRoute[1]).catch(() => null);
+      const frame = await monitor.capture(cameraRoute[1]).catch((error) => {
+        if (typeof error?.code === 'string' && error.code.startsWith('CAMERA_')) {
+          throw problem(503, error.message);
+        }
+        return null;
+      });
       if (!frame) throw problem(503, '未取得新鲜摄像头画面，请检查相机配置和本地连接。');
       response.setHeader('X-CX-Captured-At', frame.capturedAt);
       return reply(response, 200, frame.bytes, frame.type);
@@ -175,6 +246,62 @@ const server = http.createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
     if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
+    if (method === 'POST' && path === '/api/jobs/clear-history') {
+      const payload = request.headers['content-type'] ? await readJson(request).catch(() => ({})) : {};
+      const includeStaleHandoffs = Boolean(payload?.includeStaleHandoffs);
+      const staleCutoff = Date.now() - 30 * 60 * 1000;
+      const removable = new Set(['completed', 'failed', 'cancelled']);
+      const removed = store.update((state) => {
+        const latestPerPrinter = new Map();
+        for (const item of state.jobs) {
+          latestPerPrinter.set(item.printerId, item.id);
+        }
+        const before = state.jobs.length;
+        state.jobs = state.jobs.filter((job) => {
+          if (removable.has(job.state)) return false;
+          if (includeStaleHandoffs && ['handed_to_connect', 'awaiting_connect'].includes(job.state)) {
+            const ts = Date.parse(job.handedOffAt || job.createdAt || '');
+            const superseded = latestPerPrinter.get(job.printerId) !== job.id;
+            if (superseded || !Number.isFinite(ts) || ts < staleCutoff) return false;
+          }
+          return true;
+        });
+        return before - state.jobs.length;
+      });
+      return json(response, 200, { ok: true, removed });
+    }
+    const resolveJobRoute = /^\/api\/jobs\/([\w-]+)\/resolve$/.exec(path);
+    if (method === 'POST' && resolveJobRoute) {
+      const { outcome } = await readJson(request);
+      if (outcome !== 'completed' && outcome !== 'cancelled') {
+        throw problem(400, '处理结果只能为 completed 或 cancelled。');
+      }
+      const updated = store.update((state) => {
+        const job = state.jobs.find((item) => item.id === resolveJobRoute[1]);
+        if (!job) throw problem(404, '找不到该打印任务。');
+        if (['queued', 'slicing', 'handing_off', 'uploading'].includes(job.state)) {
+          throw problem(409, '任务正在后台处理中，请稍候再操作。');
+        }
+        job.state = outcome;
+        job.resolvedManually = true;
+        job.updatedAt = new Date().toISOString();
+        job.message = outcome === 'completed' ? '已由用户手动确认完成。' : '已由用户取消或归档该记录。';
+        return job;
+      });
+      return json(response, 200, updated);
+    }
+    const singleJobRoute = /^\/api\/jobs\/([\w-]+)$/.exec(path);
+    if (method === 'DELETE' && singleJobRoute) {
+      store.update((state) => {
+        const job = state.jobs.find((item) => item.id === singleJobRoute[1]);
+        if (!job) throw problem(404, '找不到该打印任务。');
+        if (['queued', 'slicing', 'handing_off', 'uploading'].includes(job.state)) {
+          throw problem(409, '任务正在后台执行中，不能直接删除记录。');
+        }
+        state.jobs = state.jobs.filter((item) => item.id !== singleJobRoute[1]);
+      });
+      return json(response, 200, { ok: true });
+    }
     const connectSendRoute = /^\/api\/jobs\/([\w-]+)\/connect-send$/.exec(path);
     if (connectSendRoute && (method === 'GET' || method === 'POST')) {
       return await preparedConnectSend(request, response, connectSendRoute[1]);
@@ -215,8 +342,21 @@ const server = http.createServer(async (request, response) => {
       const input = await readJson(request);
       const id = printerRoute[1];
       const printer = await upstream(() => device.savePrinter(printerInput(input, !!id), id));
-      monitor.register(store.get().connectPrinters ?? []);
+      if (channel === 'connect') {
+        monitor.reloadTargets(store.readLanTargets(), store.get().connectPrinters ?? []);
+      } else {
+        monitor.register(store.get().connectPrinters ?? []);
+      }
       return json(response, id ? 200 : 201, printer);
+    }
+    if (printerRoute && method === 'DELETE' && printerRoute[1]) {
+      const id = printerRoute[1];
+      if (typeof device.deletePrinter !== 'function') {
+        throw problem(400, '当前发单通道不支持从工作台删除打印机。');
+      }
+      await upstream(() => device.deletePrinter(id));
+      monitor.reloadTargets(store.readLanTargets(), store.get().connectPrinters ?? []);
+      return json(response, 200, { ok: true });
     }
 
     const previewRoute = /^\/api\/previews\/([\w-]+)$/.exec(path);
@@ -232,6 +372,7 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
+backfillFileMaterials(store);
 runner.start();
 monitor.register(store.get().connectPrinters ?? []);
 server.on('close', () => monitor.close());
@@ -313,7 +454,7 @@ async function handleModel(request, response, url, { id, section, subId }) {
       }
       getModel(store.get(), id);
       const { thumbnail, ...details } = metadata;
-      file = { id: fileId, name, ...details, thumbnailUrl: thumbnail ? '/api/previews/' + fileId : null };
+      file = { id: fileId, name, ...details, materialsChecked: true, thumbnailUrl: thumbnail ? '/api/previews/' + fileId : null };
       renameSync(incoming, original);
       savedOriginal = true;
       if (thumbnail) {
@@ -384,7 +525,15 @@ async function handleModel(request, response, url, { id, section, subId }) {
 }
 
 async function submitJob(request, response) {
-  const { modelId, printerId, confirmed, requestId } = await readJson(request);
+  const {
+    modelId,
+    printerId,
+    fileId: requestedFileId,
+    plate: requestedPlate,
+    confirmed,
+    requestId,
+    selectedMaterials,
+  } = await readJson(request);
   if (confirmed !== true) throw problem(400, '请先确认打印盘已清空且设备可以打印。');
   required(requestId, '提交编号', 100);
   required(printerId, '打印机', 100);
@@ -393,7 +542,7 @@ async function submitJob(request, response) {
   if (previous) return json(response, 200, previous);
 
   const initialModel = getModel(store.get(), modelId);
-  if (!initialModel.mappings.some((item) => item.printerId === printerId)) {
+  if (!requestedFileId && !initialModel.mappings.some((item) => item.printerId === printerId)) {
     throw problem(400, '当前模型没有关联这台打印机。');
   }
   const printers = await upstream(() => device.listPrinters());
@@ -401,13 +550,29 @@ async function submitJob(request, response) {
   if (!printer) throw problem(404, '找不到该打印机。');
   const connect = channel === 'connect' ? await getConnectReadiness(true) : null;
 
+  const cleanMaterials = Array.isArray(selectedMaterials)
+    ? selectedMaterials.slice(0, 16).map((item) => ({
+        type: typeof item?.type === 'string' ? item.type.trim().slice(0, 40) : '',
+        ...(typeof item?.color === 'string' && item.color.trim() ? { color: item.color.trim().slice(0, 20) } : {}),
+        ...(typeof item?.slotCode === 'string' && item.slotCode.trim() ? { slotCode: item.slotCode.trim().slice(0, 40) } : {}),
+      })).filter((item) => item.type || item.slotCode)
+    : [];
+
   const result = store.update((state) => {
     const existing = matchingJob(state, requestId, modelId, printerId);
     if (existing) return { job: existing, isNew: false };
     const model = getModel(state, modelId);
-    const mapping = model.mappings.find((item) => item.printerId === printerId);
-    const file = model.files.find((item) => item.id === mapping?.fileId);
-    if (!file) throw problem(400, '当前模型没有关联这台打印机。');
+    const existingMapping = model.mappings.find((item) => item.printerId === printerId);
+    const file = requestedFileId
+      ? model.files.find((item) => item.id === requestedFileId)
+      : model.files.find((item) => item.id === existingMapping?.fileId);
+    if (!file) throw problem(400, requestedFileId ? '所选 3MF 文件不存在。' : '当前模型没有关联这台打印机。');
+    const chosenPlate = requestedPlate !== undefined && requestedPlate !== null
+      ? Number(requestedPlate)
+      : (existingMapping?.fileId === file.id ? existingMapping.plate : file.plates[0]);
+    if (!Number.isInteger(chosenPlate) || !file.plates.includes(chosenPlate)) {
+      throw problem(400, '请选择有效的打印盘。');
+    }
     assertMatchingPrinterModel(file, printer);
     if (mode === 'live' && !file.hasProjectSettings) {
       throw problem(400, '实机打印需要从 Bambu Studio 保存的项目 3MF，其中应包含打印配置。');
@@ -420,10 +585,16 @@ async function submitJob(request, response) {
     }
     if (connect && !connect.ready) throw problem(503, connect.message);
 
+    if (requestedFileId) {
+      model.mappings = model.mappings.filter((item) => item.printerId !== printerId);
+      model.mappings.push({ printerId, fileId: file.id, plate: chosenPlate });
+    }
+
     const timestamp = new Date().toISOString();
     const job = {
       id: randomUUID(), channel, requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
-      fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
+      fileId: file.id, fileName: file.name, plate: chosenPlate, state: 'queued',
+      ...(cleanMaterials.length ? { selectedMaterials: cleanMaterials } : {}),
       progress: null, etaSeconds: null,
       message: '任务已创建，准备按原始 3MF 里的参数切片。',
       createdAt: timestamp, updatedAt: timestamp, startedAt: null, expectedAt: null,
@@ -499,22 +670,113 @@ function getModel(state, id) {
 }
 
 function createConnectPrinters(store) {
+  function sanitizePrinter(printer, targets) {
+    const target = targets[printer.id];
+    return {
+      ...printer,
+      state: 'unknown',
+      lanConfigured: Boolean(target),
+      cameraEnabled: target ? target.camera !== false : true,
+    };
+  }
+
   return {
     async listPrinters() {
-      return (store.get().connectPrinters ?? []).map((printer) => ({ ...printer, state: 'unknown' }));
+      const targets = store.readLanTargets();
+      return (store.get().connectPrinters ?? []).map((printer) => sanitizePrinter(printer, targets));
     },
     async savePrinter(input, id) {
-      return store.update((state) => {
+      const targets = { ...store.readLanTargets() };
+      if (input.clearLan && id) {
+        delete targets[id];
+      }
+      let nextLan = null;
+      if (input.lan) {
+        const existingTarget = id ? targets[id] : null;
+        const host = input.lan.host ?? existingTarget?.host;
+        const serial = input.lan.serial ?? existingTarget?.serial;
+        const accessCode = input.lan.accessCode ?? existingTarget?.accessCode;
+        const camera = input.lan.camera ?? (existingTarget ? existingTarget.camera !== false : true);
+        if (!host || !serial || !accessCode) {
+          throw problem(400, '配置局域网监控需要同时提供局域网 IP、序列号和 LAN 访问码。');
+        }
+        if (!isIP(host)) throw problem(400, '局域网 IP 地址格式无效。');
+        if (!/^[A-Z0-9]{6,32}$/i.test(serial)) throw problem(400, '打印机序列号格式无效（6~32 位字母或数字）。');
+        if (!/^[!-~]{1,64}$/.test(accessCode)) throw problem(400, 'LAN 访问码格式无效。');
+        const duplicate = Object.entries(targets).find(([otherId, item]) =>
+          otherId !== id && item.serial.toUpperCase() === serial.toUpperCase());
+        if (duplicate) throw problem(409, '该打印机序列号已绑定到另一台工作台设备。');
+        nextLan = { host, serial: serial.toUpperCase(), accessCode, camera: Boolean(camera) };
+      }
+      const saved = store.update((state) => {
         state.connectPrinters ??= [];
         const existing = state.connectPrinters.find((printer) => printer.id === id);
         if (id && !existing) throw problem(404, '找不到该打印机。');
         const printer = { id: id ?? randomUUID(), name: input.name, model: input.model };
         if (existing) Object.assign(existing, printer);
         else state.connectPrinters.push(printer);
-        return { ...printer, state: 'unknown' };
+        return printer;
       });
+      if (nextLan) targets[saved.id] = nextLan;
+      if (nextLan || input.clearLan) store.writeLanTargets(targets);
+      return sanitizePrinter(saved, targets);
+    },
+    async deletePrinter(id) {
+      store.update((state) => {
+        const list = state.connectPrinters ?? [];
+        if (!list.some((printer) => printer.id === id)) throw problem(404, '找不到该打印机。');
+        if ((state.jobs ?? []).some((job) => job.printerId === id && isActiveJob(job))) {
+          throw problem(409, '该打印机当前仍有进行中的打印任务，请等待完成或取消后再删除。');
+        }
+        state.connectPrinters = list.filter((printer) => printer.id !== id);
+        for (const model of state.models ?? []) {
+          model.mappings = (model.mappings ?? []).filter((mapping) => mapping.printerId !== id);
+        }
+      });
+      const targets = { ...store.readLanTargets() };
+      if (Object.hasOwn(targets, id)) {
+        delete targets[id];
+        store.writeLanTargets(targets);
+      }
+      return { ok: true };
     },
   };
+}
+
+function backfillFileMaterials(targetStore) {
+  const models = targetStore.get().models ?? [];
+  const pending = [];
+  for (const model of models) {
+    for (const file of model.files ?? []) {
+      if (file.materialsChecked) continue;
+      const original = targetStore.originalPath(file.id);
+      if (!existsSync(original)) continue;
+      try {
+        const metadata = inspectThreeMf(original);
+        pending.push({
+          modelId: model.id,
+          fileId: file.id,
+          embeddedModel: metadata.embeddedModel,
+          declaredMaterials: metadata.declaredMaterials,
+          plateMaterials: metadata.plateMaterials,
+        });
+      } catch {
+        pending.push({ modelId: model.id, fileId: file.id });
+      }
+    }
+  }
+  if (!pending.length) return;
+  targetStore.update((state) => {
+    for (const item of pending) {
+      const model = (state.models ?? []).find((entry) => entry.id === item.modelId);
+      const file = model?.files?.find((entry) => entry.id === item.fileId);
+      if (!file) continue;
+      if (item.declaredMaterials) file.declaredMaterials = item.declaredMaterials;
+      if (item.plateMaterials) file.plateMaterials = item.plateMaterials;
+      if (!file.embeddedModel && item.embeddedModel) file.embeddedModel = item.embeddedModel;
+      file.materialsChecked = true;
+    }
+  });
 }
 
 function printerInput(input, updating) {
@@ -522,6 +784,30 @@ function printerInput(input, updating) {
     name: required(input.name, '打印机名称', 80),
     model: required(input.model, '打印机型号', 80),
   };
+  if (channel === 'connect') {
+    if (input.clearLan === true) {
+      result.clearLan = true;
+      return result;
+    }
+    const hasIp = typeof input.ipAddress === 'string' && input.ipAddress.trim() !== '';
+    const rawSerial = typeof input.serialNumber === 'string' && input.serialNumber.trim() !== ''
+      ? input.serialNumber.trim()
+      : typeof input.serial === 'string' && input.serial.trim() !== ''
+        ? input.serial.trim()
+        : '';
+    const hasSerial = rawSerial !== '';
+    const hasAccess = typeof input.accessCode === 'string' && input.accessCode.trim() !== '';
+    const hasCamera = typeof input.cameraEnabled === 'boolean';
+    if (hasIp || hasSerial || hasAccess || (updating && hasCamera)) {
+      result.lan = {
+        ...(hasIp ? { host: input.ipAddress.trim() } : {}),
+        ...(hasSerial ? { serial: rawSerial } : {}),
+        ...(hasAccess ? { accessCode: input.accessCode.trim() } : {}),
+        ...(hasCamera ? { camera: input.cameraEnabled } : {}),
+      };
+    }
+    return result;
+  }
   if (channel !== 'bambuddy') return result;
   if (input.ipAddress || !updating) result.ipAddress = required(input.ipAddress, '局域网地址', 255);
   if (input.serialNumber || !updating) result.serialNumber = required(input.serialNumber, '序列号', 80);

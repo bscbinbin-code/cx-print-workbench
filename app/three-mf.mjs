@@ -46,10 +46,49 @@ function inspectProject({ entries, readEntry }) {
     }
   }
 
+  const declaredTypes = Array.isArray(settings?.filament_type) ? settings.filament_type : [];
+  const declaredColors = Array.isArray(settings?.filament_colour) ? settings.filament_colour : [];
+  const declaredMaterials = declaredTypes
+    .map((type, index) => {
+      const cleanType = typeof type === 'string' ? type.trim() : '';
+      if (!cleanType) return null;
+      const rawColor = typeof declaredColors[index] === 'string' ? declaredColors[index].trim() : '';
+      const color = /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(rawColor)
+        ? '#' + rawColor.replace('#', '').slice(0, 6).toUpperCase()
+        : null;
+      return { id: index + 1, type: cleanType, ...(color ? { color } : {}) };
+    })
+    .filter(Boolean);
+
+  const plateMaterials = {};
+  const sliceInfo = readEntry(entries.get('metadata/slice_info.config'));
+  if (sliceInfo) {
+    const xml = sliceInfo.toString('utf8');
+    for (const block of xml.split(/<plate\b/i).slice(1)) {
+      const indexMatch = block.match(/key=["']index["']\s+value=["'](\d+)["']/);
+      if (!indexMatch) continue;
+      const used = [...block.matchAll(/<filament\s+([^>]+)>/gi)].map(match => {
+        const attrs = Object.fromEntries([...match[1].matchAll(/([\w]+)=["']([^"']*)["']/g)].map(a => [a[1], a[2]]));
+        const rawColor = String(attrs.color ?? '').trim();
+        const color = /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(rawColor)
+          ? '#' + rawColor.replace('#', '').slice(0, 6).toUpperCase()
+          : null;
+        return {
+          id: Number(attrs.id),
+          type: String(attrs.type ?? '').trim(),
+          ...(color ? { color } : {}),
+        };
+      }).filter(item => Number.isInteger(item.id) && item.id > 0 && item.type);
+      if (used.length) plateMaterials[Number(indexMatch[1])] = used;
+    }
+  }
+
   return {
     plates: plateList,
     thumbnail,
     embeddedModel: typeof settings?.printer_model === 'string' ? settings.printer_model : null,
     hasProjectSettings: !!settings && typeof settings === 'object' && !Array.isArray(settings) && Object.keys(settings).length > 0,
+    ...(declaredMaterials.length ? { declaredMaterials } : {}),
+    ...(Object.keys(plateMaterials).length ? { plateMaterials } : {}),
   };
 }

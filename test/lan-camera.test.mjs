@@ -31,9 +31,9 @@ function fixture(onWrite, authorized = true) {
 }
 
 test('selects the documented camera transport for a known model', () => {
-  for (const model of ['A1', 'Bambu Lab A1 mini', 'P1P', 'P1S'])
+  for (const model of ['A1', 'Bambu Lab A1 mini', 'P1P', 'P1S', 'C12'])
     assert.equal(cameraTransport(model), 'jpeg');
-  for (const model of ['X2D', 'H2D', 'P2S'])
+  for (const model of ['X2D', 'Bambu Lab X2D 0.4 nozzle', 'H2D', 'P2S', 'O1D', 'N6'])
     assert.equal(cameraTransport(model), 'rtsps');
   assert.equal(cameraTransport('unrecognized'), null);
 });

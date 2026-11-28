@@ -13,8 +13,12 @@
     <div class="topbar-inner">
       <div class="brand">
         <img class="brand-logo" src="/brand-logo.png?v=cat-cx" alt="CX Print">
+        <span class="environment" id="environment">连接中</span>
       </div>
-      <span class="environment" id="environment">连接中</span>
+      <div class="topbar-actions">
+        <button type="button" class="button button-small button-outline workspace-only" data-action="add-printer">＋ 添加打印机</button>
+        <button type="button" class="button button-small button-primary workspace-only" data-action="import">＋ 导入 3MF</button>
+      </div>
     </div>
   </header>
 
@@ -23,50 +27,50 @@
       <span id="connection-text"></span>
       <button type="button" class="button button-small button-outline" id="retry">重试</button>
     </div>
-    <div class="stage">
-      <div class="workspace">
-        <section aria-labelledby="library-title" class="library">
-          <div class="section-head">
-            <div>
-              <h1 id="library-title">模型文件库</h1>
-              <p id="library-count" class="muted">正在读取模型</p>
-            </div>
-            <button type="button" class="button button-primary" data-action="import" hidden>＋ 导入 3MF</button>
+
+    <div class="workspace-top workspace-only" id="workspace-top">
+      <section aria-labelledby="library-title" class="library">
+        <div class="section-head">
+          <div>
+            <h1 id="library-title">模型文件库</h1>
+            <p id="library-count" class="muted">正在读取模型</p>
           </div>
-          <div id="model-grid" class="model-grid" aria-live="polite"></div>
-        </section>
-        <aside class="sidebar" aria-label="设备与任务">
-          <section class="side-panel" aria-labelledby="printer-title">
-            <div class="panel-head">
-              <h2 id="printer-title">打印机</h2>
-              <button type="button" class="button button-small button-outline" data-action="add-printer">＋ 添加</button>
-            </div>
-            <div id="printers" class="side-list"></div>
-            <p id="printer-channel-note" class="printer-channel-note" hidden>实体打印机的在线状态请在 Bambu Connect 中查看。</p>
-          </section>
-          <section class="side-panel" aria-labelledby="task-title">
-            <div class="panel-head">
-              <h2 id="task-title">打印任务</h2>
+          <label class="search-box">
+            <input id="model-search" type="search" placeholder="搜索模型或 3MF 文件">
+          </label>
+        </div>
+        <div id="model-grid" class="model-grid" aria-live="polite"></div>
+      </section>
+
+      <aside class="sidebar-jobs" aria-label="任务与交接队列">
+        <section class="side-panel" aria-labelledby="task-title">
+          <div class="panel-head">
+            <div class="panel-head-title">
+              <h2 id="task-title">任务与交接</h2>
               <span id="active-count" class="panel-count"></span>
             </div>
-            <div id="jobs" class="side-list job-list"></div>
-          </section>
-        </aside>
-      </div>
+            <button type="button" class="button button-small button-outline" id="clear-finished-jobs" hidden>清理记录</button>
+          </div>
+          <div id="jobs" class="side-list job-list"></div>
+          <div id="history-toggle-wrap" class="history-toggle-wrap" hidden></div>
+        </section>
+      </aside>
     </div>
-    <section class="fleet" aria-labelledby="fleet-title">
+
+    <section class="fleet" id="fleet-section" aria-labelledby="fleet-title">
       <header class="fleet-heading">
-        <h2 id="fleet-title">打印机监控</h2>
-        <a id="monitor-link" class="button button-small button-outline fleet-camera" href="/monitor">打开只读监控</a>
-      </header>
-      <p id="fleet-note" class="fleet-note" role="status">正在读取监控状态…</p>
-      <div id="fleet-tools" hidden>
+        <div>
+          <h2 id="fleet-title">打印机实时看板</h2>
+          <p id="fleet-note" class="fleet-note" role="status">正在读取监控状态…</p>
+        </div>
         <dl id="fleet-summary" class="fleet-summary" aria-label="设备状态汇总"></dl>
+      </header>
+      <div id="fleet-tools" hidden>
         <div class="fleet-filters">
-          <label>搜索设备 <input id="fleet-search" type="search" placeholder="名称、机型或文件"></label>
+          <label>搜索设备 <input id="fleet-search" type="search" placeholder="名称、机型或任务文件"></label>
           <label>状态 <select id="fleet-filter">
             <option value="all">全部</option><option value="printing">执行中</option>
-            <option value="idle">空闲或完工</option><option value="attention">需关注</option><option value="offline">无读数</option>
+            <option value="idle">空闲或完工</option><option value="attention">需关注</option><option value="offline">离线或未配置</option>
           </select></label>
         </div>
       </div>

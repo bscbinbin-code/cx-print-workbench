@@ -23,9 +23,30 @@ export function createStore(directory) {
     return result;
   }
 
+  const lanTargetsPath = join(directory, 'lan-targets.json');
+
+  function readLanTargets() {
+    try {
+      const parsed = JSON.parse(readFileSync(lanTargetsPath, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (error) {
+      if (error.code === 'ENOENT') return {};
+      throw error;
+    }
+  }
+
+  function writeLanTargets(targets) {
+    const temporary = lanTargetsPath + '.tmp';
+    writeFileSync(temporary, JSON.stringify(targets, null, 2) + '\n');
+    renameSync(temporary, lanTargetsPath);
+    return targets;
+  }
+
   return {
     get: () => state,
     update,
+    readLanTargets,
+    writeLanTargets,
     originalPath: (id) => join(directory, 'originals', id + '.3mf'),
     previewPath: (id) => join(directory, 'previews', id + '.png'),
     photoPath: (id) => join(directory, 'slices', id, 'completed-photo'),

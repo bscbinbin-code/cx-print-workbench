@@ -5,7 +5,7 @@
 在连接打印机的 Windows 10/11 x64 电脑上登录日常 Windows 账号。将公测 ZIP 完整解压，或用下面的命令检出同一版本。在本机可写目录运行 `setup-windows.cmd`。路径可以包含空格和中文。
 
 ```powershell
-git clone --branch v0.2.0-beta.1 https://github.com/bscbinbin-code/cx-print-workbench.git
+git clone --branch v0.2.0-beta.2 https://github.com/bscbinbin-code/cx-print-workbench.git
 cd cx-print-workbench
 .\setup-windows.cmd
 ```

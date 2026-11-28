@@ -3,19 +3,25 @@ import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { connect } from 'node:tls';
 import { promisify } from 'node:util';
+import { knownModel } from './models.mjs';
 
 const runFile = promisify(execFile);
-const jpegModels = new Set(['a1', 'a1mini', 'a2l', 'p1p', 'p1s']);
-const rtspsModels = new Set(['x1', 'x1c', 'x1carbon', 'x1e', 'p2s', 'p3c', 'x2d', 'h2d', 'h2dpro', 'h2s', 'h2c', 'h3c']);
+const jpegModels = new Set(['A1', 'A1MINI', 'A2L', 'P1P', 'P1S']);
+const rtspsModels = new Set(['X1', 'X1C', 'X1E', 'P2S', 'X2D', 'H2D', 'H2DPRO', 'H2S', 'H2C', 'H3C']);
 const maxJpegBytes = 5 * 1024 * 1024;
 const ffmpegChecks = new Map();
 const ffmpegEnvironment = () => Object.fromEntries(Object.entries(process.env)
   .filter(([key]) => /^(path|systemroot|windir|temp|tmp|lang)$/i.test(key)));
 
 export function cameraTransport(model) {
-  const name = String(model ?? '').toLowerCase().replace(/^bambu\s+lab\s+/, '').replace(/[^a-z0-9]/g, '');
+  const canonical = knownModel(String(model ?? ''));
+  if (canonical) {
+    if (jpegModels.has(canonical)) return 'jpeg';
+    if (rtspsModels.has(canonical)) return 'rtsps';
+  }
+  const name = String(model ?? '').toLowerCase().replace(/^bambu\s+lab\s+/, '').replace(/[^a-z0-9]/g, '').toUpperCase();
   if (jpegModels.has(name)) return 'jpeg';
-  if (rtspsModels.has(name)) return 'rtsps';
+  if (rtspsModels.has(name) || name === 'X1CARBON' || name === 'P3C') return 'rtsps';
   return null;
 }
 

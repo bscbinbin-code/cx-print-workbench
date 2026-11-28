@@ -8,12 +8,14 @@ try {
   const root = 'http://127.0.0.1:' + port;
   let route;
   if (command === 'list' && !id) route = '/api/monitor';
+  if (command === 'discover' && !id) route = '/api/monitor/discover';
   if (command === 'events' && (id === undefined || /^\d+$/.test(id))) route = '/api/monitor/events?after=' + (id ?? '0');
+  if (command === 'notifications' && (id === undefined || /^\d+$/.test(id))) route = '/api/notifications?after=' + (id ?? '0');
   if (id && /^[\w-]+$/.test(id)) {
     if (command === 'status' && !flag) route = '/api/printers/' + id + '/status';
     if (command === 'snapshot' && flag === '--out' && output) route = '/api/printers/' + id + '/camera';
   }
-  if (!route) throw new Error('用法：list | status <设备ID> | events [游标] | snapshot <设备ID> --out <目标文件>');
+  if (!route) throw new Error('用法：list | discover | status <设备ID> | events [游标] | notifications [游标] | snapshot <设备ID> --out <目标文件>');
   const response = await fetch(root + route, { signal: AbortSignal.timeout(16000) });
   if (!response.ok) {
     const failure = await response.json().catch(() => null);

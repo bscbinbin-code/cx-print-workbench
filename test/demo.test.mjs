@@ -284,8 +284,16 @@ test('default server stores original 3MF bytes without a demo device', async t =
   assert.deepEqual(Buffer.from(await preview.arrayBuffer()), thumbnail);
 
   const printer = expectStatus(await request(first.base, '/api/printers', 'POST', {
-    name: '验收机', model: 'P1S',
+    name: '验收机', model: 'P1S', ipAddress: '192.0.2.88', serialNumber: '01P00A000000088', accessCode: 'secret-code-88',
   }), 201);
+  assert.equal(printer.lanConfigured, true);
+  assert.doesNotMatch(JSON.stringify(printer), /secret-code-88|01P00A000000088|192\.0\.2\.88/);
+  const notifications = expectStatus(await request(first.base, '/api/notifications?after=0'), 200);
+  assert.deepEqual(notifications, { events: [] });
+  const cleared = expectStatus(await request(first.base, `/api/printers/${printer.id}`, 'PATCH', {
+    name: '验收机', model: 'P1S', clearLan: true,
+  }), 200);
+  assert.equal(cleared.lanConfigured, false);
   const binding = `${modelRoute}/mappings/${printer.id}`;
   expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 200);
   const p1p = expectStatus(await request(first.base, '/api/printers', 'POST', { name: 'P1P 验收机', model: 'P1P' }), 201);
@@ -320,4 +328,101 @@ test('default server stores original 3MF bytes without a demo device', async t =
   assert.deepEqual(await readFile(diskPath), original);
   expectStatus(await request(second.base, `/api/models/${regrouped.id}`, 'DELETE'), 200);
   assert.deepEqual(await readFile(diskPath), original);
+});
+
+test('DELETE /api/printers/:id blocks active jobs, cleans mappings and lan targets, and startup backfills legacy 3MF metadata', async t => {
+  const storage = await mkdtempDisposable(join(tmpdir(), 'ddy-delete-backfill-'));
+  const servers = [];
+  t.after(() => Promise.all([
+    ...servers.map(entry => entry.stop()),
+    storage.remove(),
+  ]));
+
+  await mkdir(join(storage.path, 'originals'), { recursive: true });
+  await mkdir(join(storage.path, 'previews'), { recursive: true });
+  const legacyFileId = 'legacy-3mf-1';
+  const { crc32 } = await import('node:zlib');
+  const entries = [
+    ['[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>'],
+    ['3D/3dmodel.model', '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"></model>'],
+    ['Metadata/project_settings.config', JSON.stringify({ printer_model: 'Bambu Lab P1S', filament_type: ['PLA'], filament_colour: ['#FFFFFF'] })],
+    ['Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/></plate></config>'],
+  ];
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [entryName, text] of entries) {
+    const name = Buffer.from(entryName);
+    const body = Buffer.from(text);
+    const sum = crc32(body);
+    const l = Buffer.alloc(30);
+    l.writeUInt32LE(0x04034b50, 0); l.writeUInt16LE(20, 4); l.writeUInt32LE(sum, 14);
+    l.writeUInt32LE(body.length, 18); l.writeUInt32LE(body.length, 22); l.writeUInt16LE(name.length, 26);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt32LE(sum, 16);
+    c.writeUInt32LE(body.length, 20); c.writeUInt32LE(body.length, 24); c.writeUInt16LE(name.length, 28); c.writeUInt32LE(offset, 42);
+    locals.push(l, name, body);
+    centrals.push(c, name);
+    offset += l.length + name.length + body.length;
+  }
+  const dir = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(dir.length, 12); eocd.writeUInt32LE(offset, 16);
+  await writeFile(join(storage.path, 'originals', `${legacyFileId}.3mf`), Buffer.concat([...locals, dir, eocd]));
+  await writeFile(join(storage.path, 'state.json'), JSON.stringify({
+    initialized: true,
+    mode: 'live',
+    connectPrinters: [
+      { id: 'p-busy', name: 'BusyMachine', model: 'P1S' },
+      { id: 'p-idle', name: 'IdleMachine', model: 'P1S' },
+    ],
+    models: [{
+      id: 'm-legacy',
+      name: '旧模型',
+      files: [{ id: legacyFileId, name: 'legacy.3mf', plates: [1, 2], thumbnailUrl: null }],
+      mappings: [{ printerId: 'p-idle', fileId: legacyFileId, plate: 1 }],
+    }],
+    jobs: [{
+      id: 'job-busy',
+      requestId: 'req-busy',
+      modelId: 'm-legacy',
+      modelName: '旧模型',
+      printerId: 'p-busy',
+      printerName: 'BusyMachine',
+      fileId: legacyFileId,
+      fileName: 'legacy.3mf',
+      plate: 1,
+      state: 'printing',
+      handedOffAt: '2026-11-28T00:00:00.000Z',
+      createdAt: '2026-11-28T00:00:00.000Z',
+      updatedAt: '2026-11-28T00:00:00.000Z',
+    }],
+  }, null, 2));
+  await writeFile(join(storage.path, 'lan-targets.json'), JSON.stringify({
+    'p-idle': { host: '192.0.2.77', serial: '01P00A000000077', accessCode: 'pass1234', camera: true },
+  }, null, 2));
+
+  const server = await startServer(storage.path, servers, { CXPRINT_CHANNEL: 'connect', DDY_POLL_MS: '5000' });
+  const initialDash = await dashboard(server.base);
+  const backfilled = initialDash.models.find(m => m.id === 'm-legacy')?.files?.[0];
+  assert.equal(backfilled?.materialsChecked, true);
+  assert.equal(backfilled?.embeddedModel, 'Bambu Lab P1S');
+  assert.ok(Array.isArray(backfilled?.declaredMaterials));
+
+  const conflict = await request(server.base, '/api/printers/p-busy', 'DELETE');
+  assert.equal(expectStatus(conflict, 409).error.includes('进行中的打印任务'), true);
+
+  expectStatus(await request(server.base, '/api/printers/p-idle', 'DELETE'), 200);
+  const afterDash = await dashboard(server.base);
+  assert.equal(afterDash.printers.some(p => p.id === 'p-idle'), false);
+  assert.equal(afterDash.models.find(m => m.id === 'm-legacy')?.mappings?.length, 0);
+  const savedTargets = JSON.parse(await readFile(join(storage.path, 'lan-targets.json'), 'utf8'));
+  assert.equal(Object.hasOwn(savedTargets, 'p-idle'), false);
+
+  const busyResolve = await request(server.base, '/api/jobs/job-busy/resolve', 'POST', { outcome: 'cancelled' });
+  assert.equal(expectStatus(busyResolve, 200).state, 'cancelled');
+  const clearedHistory = expectStatus(await request(server.base, '/api/jobs/clear-history', 'POST', {}), 200);
+  assert.equal(clearedHistory.removed, 1);
+  assert.equal((await dashboard(server.base)).jobs.length, 0);
 });
