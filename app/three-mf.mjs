@@ -7,7 +7,7 @@ export function inspectThreeMf(input) {
 }
 
 function inspectProject({ entries, readEntry }) {
-  if (!entries.has('[content_types].xml') || ![...entries.keys()].some((name) => /^3d\/[^/]+\.model$/.test(name))) {
+  if (!entries.has('[content_types].xml') || ![...entries.keys()].some((name) => /^3d\/.+\.model$/.test(name))) {
     throw new Error('文件不是可识别的 3MF 模型。');
   }
 

@@ -304,7 +304,8 @@ export async function readResponsePayload(response) {
 export async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   let body = options.body;
-  if (body && typeof body === 'object' && !(body instanceof ArrayBuffer) && !(body instanceof Uint8Array)) {
+  if (body && typeof body === 'object' && !(body instanceof ArrayBuffer) && !(body instanceof Uint8Array)
+      && !(typeof Blob !== 'undefined' && body instanceof Blob)) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
   }

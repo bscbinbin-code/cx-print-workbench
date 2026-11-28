@@ -296,6 +296,10 @@ test('default server stores original 3MF bytes without a demo device', async t =
   assert.equal(cleared.lanConfigured, false);
   const binding = `${modelRoute}/mappings/${printer.id}`;
   expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 200);
+  const offlineSubmit = await request(first.base, '/api/jobs', 'POST', {
+    modelId: created.id, printerId: printer.id, confirmed: true, requestId: randomUUID(),
+  });
+  assert.match(expectStatus(offlineSubmit, 409).error, /尚未确认该打印机在线/);
   const p1p = expectStatus(await request(first.base, '/api/printers', 'POST', { name: 'P1P 验收机', model: 'P1P' }), 201);
   expectStatus(await request(first.base, modelRoute + '/mappings/' + p1p.id, 'PUT', { fileId: file.id, plate: 2 }), 409);
   assert.equal((await dashboard(first.base)).printers.find(({ id }) => id === printer.id)?.state, 'unknown');

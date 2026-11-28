@@ -111,7 +111,7 @@ function compatiblePrinter(file, printer) {
 function plateRequiredMaterials(file, plateNumber) {
   const plateList = file?.plateMaterials?.[plateNumber];
   if (Array.isArray(plateList) && plateList.length) return plateList;
-  return Array.isArray(file?.declaredMaterials) ? file.declaredMaterials : [];
+  return [];
 }
 
 function normalizedHex(hex) {
@@ -134,7 +134,7 @@ function colorClose(left, right) {
 export function evaluatePrinterMaterials(file, plateNumber, detail) {
   const required = plateRequiredMaterials(file, plateNumber);
   if (!required.length) {
-    return { status: 'none', tone: 'neutral', summary: '未声明具体耗材需求', required: [], matches: [], missing: [], selectedMaterials: [] };
+    return { status: 'none', tone: 'neutral', summary: '本盘耗材待切片后确认', required: [], matches: [], missing: [], selectedMaterials: [] };
   }
   const trays = (detail?.trays ?? []).filter((tray) => !trayIsEmpty(tray) && trayMaterial(tray));
   if (!detail?.online || !trays.length) {
@@ -613,7 +613,7 @@ export function openManage(model) {
           const uploaded = await api(`/api/models/${encodeURIComponent(model.id)}/files?name=${encodeURIComponent(chosen.name)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream' },
-            body: await chosen.arrayBuffer(),
+            body: chosen,
           });
           closeDialog();
           if (uploaded?.hasProjectSettings === false) {
@@ -943,11 +943,13 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
 
   const printers = state.dashboard.printers ?? [];
   const details = state.telemetry?.details ?? {};
+  const available = (printer) => details[printer.id]?.online === true
+    && ['idle', 'finish'].includes(details[printer.id]?.status);
   const mapped = (model.mappings ?? []).find((m) => sameId(m.fileId, selectedFile.id));
-  const initialEvalOk = printers.find((printer) => compatiblePrinter(selectedFile, printer) && evaluatePrinterMaterials(selectedFile, selectedPlate, details[printer.id]).status !== 'mismatch');
-  let selectedPrinterId = mapped && compatiblePrinter(selectedFile, printers.find((p) => sameId(p.id, mapped.printerId)))
+  const initialEvalOk = printers.find((printer) => available(printer) && compatiblePrinter(selectedFile, printer) && evaluatePrinterMaterials(selectedFile, selectedPlate, details[printer.id]).status !== 'mismatch');
+  let selectedPrinterId = mapped && printers.some(p => sameId(p.id, mapped.printerId) && available(p) && compatiblePrinter(selectedFile, p))
     ? mapped.printerId
-    : initialEvalOk?.id || printers[0]?.id || '';
+    : initialEvalOk?.id || '';
   const manualOverrides = new Map();
 
   const fileSelect = el(
@@ -985,9 +987,10 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
         ? printers.map((printer) => {
             const modelMismatch = !compatiblePrinter(selectedFile, printer);
             const evalRes = evaluatePrinterMaterials(selectedFile, selectedPlate, details[printer.id]);
-            const blocked = modelMismatch || evalRes.status === 'mismatch';
+            const ready = available(printer);
+            const blocked = !ready || modelMismatch || evalRes.status === 'mismatch';
             if (sameId(printer.id, selectedPrinterId) && blocked) {
-              const fallback = printers.find((p) => compatiblePrinter(selectedFile, p) && evaluatePrinterMaterials(selectedFile, selectedPlate, details[p.id]).status !== 'mismatch');
+              const fallback = printers.find((p) => available(p) && compatiblePrinter(selectedFile, p) && evaluatePrinterMaterials(selectedFile, selectedPlate, details[p.id]).status !== 'mismatch');
               selectedPrinterId = fallback?.id || '';
             }
             const checked = sameId(printer.id, selectedPrinterId) && !blocked;
@@ -1004,7 +1007,9 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
               },
             });
             const trays = (details[printer.id]?.trays ?? []).filter((t) => !trayIsEmpty(t));
-            const subMsg = modelMismatch
+            const subMsg = !ready
+              ? (details[printer.id]?.online ? '设备当前非空闲状态' : '尚未检测到设备在线，请先扫描并连接。')
+              : modelMismatch
               ? `机型不兼容：文件为 ${selectedFile.embeddedModel}，机器为 ${printer.model}`
               : trays.length
                 ? `${evalRes.summary} · 当前装料：${trays.slice(0, 4).map(traySummaryLabel).join(' / ')}`
@@ -1016,7 +1021,7 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
                 el('div', { className: 'checkbox-field' }, radio, el('strong', { text: `${printer.name} (${printer.model || '未知'})` })),
                 el('span', {
                   className: `status-pill is-${modelMismatch ? 'offline' : evalRes.tone}`,
-                  text: modelMismatch ? '机型不符' : evalRes.status === 'matched' ? '耗材匹配' : evalRes.status === 'mismatch' ? '耗材不符' : evalRes.status === 'ambiguous' ? '请选料槽' : '可选',
+                  text: !ready ? '不可用' : modelMismatch ? '机型不符' : evalRes.status === 'matched' ? '耗材匹配' : evalRes.status === 'mismatch' ? '耗材不符' : evalRes.status === 'ambiguous' ? '请选料槽' : '可选',
                 }),
               ),
               el('p', { className: `choice-row-sub ${blocked ? 'is-danger' : ''}`, text: subMsg }),
@@ -1145,7 +1150,7 @@ export function openImport() {
             const uploaded = await api(`/api/models/${encodeURIComponent(created.id)}/files?name=${encodeURIComponent(chosen.name)}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/octet-stream' },
-              body: await chosen.arrayBuffer(),
+              body: chosen,
             });
             closeDialog();
             if (uploaded?.hasProjectSettings === false) {
@@ -1159,10 +1164,7 @@ export function openImport() {
           }
           await reload(true);
         } catch (error) {
-          if (created?.id && chosen) {
-            await api(`/api/models/${encodeURIComponent(created.id)}`, { method: 'DELETE' }).catch(() => {});
-          }
-          showDialogError(error.message);
+          showDialogError(created?.id ? '模型集合已保存，请刷新后在该集合中核对文件。' + error.message : error.message);
         }
       },
     },

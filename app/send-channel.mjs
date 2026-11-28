@@ -324,7 +324,7 @@ async function runConnectHelper(command, { printerName, filePath = '', fileName,
       CXPRINT_CONNECT_MATERIALS: Array.isArray(materials) ? materials.join(',') : '',
       CXPRINT_CONNECT_CONFIRMED: confirmed ? '1' : '0',
     },
-    timeout: 60000,
+    timeout: 120000,
     windowsHide: true,
   });
   return stdout.replace(/\r?\n$/, '');

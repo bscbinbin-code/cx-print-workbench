@@ -548,6 +548,13 @@ async function submitJob(request, response) {
   const printers = await upstream(() => device.listPrinters());
   const printer = printers.find((item) => item.id === printerId);
   if (!printer) throw problem(404, '找不到该打印机。');
+  if (channel === 'connect') {
+    const detail = monitor.dashboard(store.get().connectPrinters ?? []).details[printerId];
+    if (!detail?.online) throw problem(409, '尚未确认该打印机在线。请先扫描设备并配置局域网监控。');
+    if (!['idle', 'finish'].includes(detail.status)) {
+      throw problem(409, '打印机当前并非空闲状态，请先确认设备状态。');
+    }
+  }
   const connect = channel === 'connect' ? await getConnectReadiness(true) : null;
 
   const cleanMaterials = Array.isArray(selectedMaterials)

@@ -471,6 +471,18 @@ export function printerCard(cardInput, detailOrState, options = {}) {
   const actions = typeof options === 'function' ? { onConfigure: options } : options;
   const isReadOnly = Boolean(actions.readOnly);
   const vm = fleetCardViewModel(cardInput, detailOverride, state);
+  if (vm.statusKey === 'unconfigured') {
+    return el('article', { className: 'ha-card is-offline', dataset: { printerId: String(vm.id) } },
+      el('div', { className: 'ha-card-head' },
+        el('div', { className: 'ha-card-title' },
+          el('strong', { text: vm.name + ' · ' + vm.model }),
+          el('p', { className: 'ha-card-sub', text: '已保存的设备，尚未检测到在线状态' })),
+        !isReadOnly ? el('button', {
+          type: 'button', className: 'button button-small button-outline',
+          text: '扫描局域网接入',
+          onClick: () => actions.onConfigure?.(vm.id, { autoDiscover: true }),
+        }) : null));
+  }
   const inlineEntry = inlineCameraTimers.get(String(vm.id));
   const inlineOpen = Boolean(inlineEntry);
   const cameraBox = inlineEntry?.hostBox || el('div', { className: 'ha-camera-inline' });

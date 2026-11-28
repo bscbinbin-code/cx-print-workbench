@@ -7,6 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { compareProjectSettings } from '../app/compare-settings.mjs';
 import { inspectThreeMf } from '../app/three-mf.mjs';
 import { project3mf, sampleSettings } from './project-3mf.mjs';
+import { storedZip } from './stored-zip.mjs';
+
+test('imports 3MF archives with a nested model path', () => {
+  const bytes = storedZip([
+    ['[Content_Types].xml', '<Types/>'],
+    ['3D/Objects/model.model', '<model/>'],
+  ]);
+  assert.deepEqual(inspectThreeMf(bytes).plates, [1]);
+});
 
 function project(settings = sampleSettings, plates = [1], sliceIndexes = []) {
   return project3mf({ settings, plates, sliceIndexes });

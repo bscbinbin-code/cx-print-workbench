@@ -386,7 +386,7 @@ test('reload drops out-of-order stale responses using reloadSequence', async () 
   assert.doesNotMatch(byId.get('model-grid').textContent, /过时模型/);
 });
 
-test('evaluatePrinterMaterials and openPrint block mismatched online printers while allowing unconfigured ones', () => {
+test('openPrint blocks mismatched and unconfigured printers', () => {
   const file = {
     id: 'f1',
     name: 'demo.3mf',
@@ -418,6 +418,8 @@ test('evaluatePrinterMaterials and openPrint block mismatched online printers wh
   assert.equal(ui.evaluatePrinterMaterials(file, 1, onlineMatched).status, 'matched');
   assert.equal(ui.evaluatePrinterMaterials(file, 1, onlineAmbiguous).status, 'ambiguous');
   assert.equal(ui.evaluatePrinterMaterials(file, 1, { status: 'unconfigured', online: false }).status, 'unknown');
+  const unsliced = { declaredMaterials: [{ id: 1, type: 'PLA' }, { id: 2, type: 'ABS' }] };
+  assert.equal(ui.evaluatePrinterMaterials(unsliced, 1, onlineMatched).status, 'none');
 
   ui.__setTestState({
     dashboard: {
@@ -451,7 +453,8 @@ test('evaluatePrinterMaterials and openPrint block mismatched online printers wh
   const radios = byId.get('dialog-body').querySelectorAll('input').filter(i => i.type === 'radio');
   assert.equal(radios.length, 2);
   assert.equal(radios[0].disabled, true);
-  assert.equal(radios[1].disabled, false);
+  assert.equal(radios[1].disabled, true);
+  assert.match(byId.get('dialog-body').textContent, /尚未检测到设备在线/);
   assert.match(byId.get('dialog-body').textContent, /装料不匹配：切片需要 PLA/);
 });
 
@@ -594,7 +597,7 @@ test('handed_to_connect cards omit bogus send button unless connectSendTest is e
       }],
       jobs: [],
     },
-    telemetry: { details: {}, printers: [] },
+    telemetry: { details: { p1: { status: 'idle', online: true } }, printers: [] },
   });
 
   const [handoffCard] = ui.createJobRows([{

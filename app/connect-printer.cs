@@ -62,7 +62,6 @@ namespace CxPrint
                 : initialSelection;
             string actualName = initialBase;
 
-            if (!SameName(initialBase, printerName))
             {
                 if (!Invoke(dropdown)) return "dropdown-unavailable";
 
@@ -84,11 +83,18 @@ namespace CxPrint
                 }
 
                 actualName = Name(devices[0]);
-                string clickFailure = ClickMenuItem(menu, devices[0], actualName, restoreMinimized: true);
-                if (clickFailure != null)
+                if (SameName(initialBase, printerName))
                 {
-                    if (PrinterMenu(window) != null) Invoke(dropdown);
-                    return clickFailure;
+                    if (!Invoke(dropdown)) return "dropdown-unavailable";
+                }
+                else
+                {
+                    string clickFailure = ClickMenuItem(menu, devices[0], actualName, restoreMinimized: true);
+                    if (clickFailure != null)
+                    {
+                        if (PrinterMenu(window) != null) Invoke(dropdown);
+                        return clickFailure;
+                    }
                 }
 
                 IAccessible selected = WaitFor(() => {
@@ -111,7 +117,7 @@ namespace CxPrint
             {
                 if (sendState == "ready")
                 {
-                    supplyState = HasSupplyConflict(supplySummary, required) ? "mismatch" : "matched";
+                    supplyState = HasSupplyConflict(supplySummary, required) ? "mismatch" : "unverified";
                 }
                 else if (required.Length > 0)
                 {
