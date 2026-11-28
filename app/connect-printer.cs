@@ -43,17 +43,38 @@ namespace CxPrint
             if (dialog == null) return "send-dialog-unavailable";
             IAccessible dropdown = Find(dialog, element =>
                 Role(element) == Grouping && Name(element).EndsWith(DropdownSuffix, StringComparison.Ordinal));
+            if (dropdown == null) return "dropdown-unavailable";
+            string initialSelection = Name(dropdown);
             if (!Invoke(dropdown))
                 return "dropdown-unavailable";
 
             IAccessible menu = WaitFor(() => PrinterMenu(window));
             if (menu == null) return "menu-unavailable";
-            IAccessible[] devices = Descendants(menu).Where(element => Name(element) == printerName && Role(element) == MenuItem).ToArray();
+            IAccessible[] candidates = Descendants(menu)
+                .Where(element => Role(element) == MenuItem && IsVisible(element) && Name(element).Length > 0)
+                .ToArray();
+            IAccessible[] devices = candidates.Where(element => SameName(Name(element), printerName)).ToArray();
             if (devices.Length > 1) return "ambiguous";
-            if (devices.Length != 1 || !ClickMenuItem(menu, devices[0], printerName)) return "device-unavailable";
+            if (devices.Length == 0)
+                return "device-unavailable" + string.Concat(candidates.Select(Name).Distinct().Select(name => "\u001f" + name));
 
-            IAccessible selected = WaitFor(() => Named(dialog, Grouping, printerName + DropdownSuffix));
-            return selected == null ? "selection-unconfirmed" : "selected";
+            string actualName = Name(devices[0]);
+            if (initialSelection == actualName + DropdownSuffix)
+            {
+                // Keep the existing device and its supply mapping when it is already correct.
+                if (!Invoke(dropdown)) return "dropdown-unavailable";
+            }
+            else if (!ClickMenuItem(menu, devices[0], actualName))
+            {
+                return "device-selection-unavailable";
+            }
+
+            IAccessible selected = WaitFor(() => {
+                IAccessible current = Unique(window, Dialog, "发送打印任务至", "Send to print");
+                return current != null && PrinterMenu(window) == null
+                    ? Unique(current, Grouping, actualName + DropdownSuffix) : null;
+            });
+            return selected == null ? "selection-unconfirmed" : "selected\u001f" + actualName;
         }
 
         public static string SendPrepared(string fileName, string printerName, bool confirmed)
@@ -115,6 +136,14 @@ namespace CxPrint
         private static IAccessible Named(IAccessible root, int role, params string[] names)
         {
             return Find(root, element => names.Contains(Name(element), StringComparer.Ordinal) && Role(element) == role);
+        }
+
+        private static bool SameName(string left, string right)
+        {
+            char[] spaces = { ' ', '\t', '\u00a0' };
+            string normalizedLeft = string.Join(" ", left.Split(spaces, StringSplitOptions.RemoveEmptyEntries));
+            string normalizedRight = string.Join(" ", right.Split(spaces, StringSplitOptions.RemoveEmptyEntries));
+            return normalizedLeft.Length > 0 && string.Equals(normalizedLeft, normalizedRight, StringComparison.OrdinalIgnoreCase);
         }
 
         private static IAccessible Unique(IAccessible root, int role, params string[] names)

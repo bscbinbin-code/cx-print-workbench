@@ -29,6 +29,7 @@ const statuses = {
   unknown: ['状态待确认', 'alert'],
 };
 const finalStates = new Set(['completed', 'finished', 'finish', 'failed', 'cancelled', 'canceled', 'stopped', 'handed_to_connect']);
+const prepStages = new Set(['queued', 'slicing', 'handing_off', 'uploading']);
 const canSelectPrinter = (printer) => Boolean(printer) &&
   (dashboard.channel === 'connect' || toKey(printer.state) === 'idle');
 
@@ -473,6 +474,21 @@ function formatEta(seconds) {
   return hours ? hours + ' 小时 ' + minutes % 60 + ' 分钟' : minutes + ' 分钟';
 }
 
+function createPrepProgress(job) {
+  if (!prepStages.has(job.state)) return null;
+  const elapsed = Math.floor((Date.now() - Date.parse(job.createdAt)) / 1000);
+  const line = node('div', 'progress-line');
+  const bar = node('progress', 'prep-progress');
+  bar.setAttribute('aria-label', statuses[job.state][0]);
+  line.append(bar);
+  if (Number.isFinite(elapsed) && elapsed >= 0) {
+    const minutes = Math.floor(elapsed / 60);
+    const seconds = elapsed % 60;
+    line.append(node('span', '', '已用时 ' + (minutes ? minutes + ' 分 ' : '') + seconds + ' 秒'));
+  }
+  return line;
+}
+
 function createJobRows(jobs) {
   if (!jobs.length) return [node('p', 'panel-empty', '还没有打印任务。')];
   return [...jobs]
@@ -485,6 +501,11 @@ function createJobRows(jobs) {
       heading.append(node('h3', 'job-title', job.modelName), status);
       row.append(heading, node('div', 'job-detail', [job.printerName, job.fileName].filter(Boolean).join(' · ')));
       if (job.message) row.append(node('div', 'job-message', job.message));
+      const prepProgress = createPrepProgress(job);
+      if (prepProgress) row.append(prepProgress);
+      if (job.handoffSelection === 'device-unavailable' && job.deviceChoices?.length) {
+        row.append(node('div', 'job-detail', 'Connect 候选设备 · ' + job.deviceChoices.join('、')));
+      }
       if (Number.isFinite(job.progress)) {
         const percent = Math.min(100, Math.max(0, Math.round(job.progress)));
         const line = node('div', 'progress-line');
@@ -769,6 +790,20 @@ function openPrinter(printerId, afterSave = closeDialog) {
   const accessCode = textInput(printer ? '留空保留现有访问码' : '设备 LAN 访问码', '', { type: 'password', required: live && !printer });
   const form = node('form', 'form');
   form.append(field('打印机名称', name), field('机型', model));
+  const latestChoices = printer && !live && dashboard.jobs.find(job =>
+    sameId(job.printerId, printer.id) && job.printerName === printer.name && job.handoffSelection === 'device-unavailable'
+      && job.deviceChoices?.length)?.deviceChoices;
+  if (latestChoices?.length) {
+    const list = node('datalist');
+    list.id = 'connect-device-names';
+    name.setAttribute('list', list.id);
+    for (const deviceName of latestChoices) {
+      const option = node('option');
+      option.value = deviceName;
+      list.append(option);
+    }
+    form.append(list, node('p', 'muted', '候选名称来自该打印机上次交接时的 Connect 菜单。请核对实体机后保存。'));
+  }
   if (live) form.append(field('局域网地址', ipAddress), field('设备序列号', serialNumber), field('LAN 访问码', accessCode));
   form.append(formActions('保存'));
   form.addEventListener('submit', mutate(async () => {

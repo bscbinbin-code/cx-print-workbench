@@ -70,6 +70,15 @@ test('the default channel is Connect and does not call Bambuddy or the demo time
     assert.equal(ambiguous.status, 'handed_to_connect');
     assert.equal(ambiguous.selection, 'ambiguous');
     assert.match(ambiguous.message, /多台设备名为「同名设备」/);
+    const missingTarget = await sendSlicedFile({
+      channel: 'connect', filePath, name, printerName: '原目标机',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => 'device-unavailable\u001f候选 1\u001f候选 2\u001f候选 1',
+    });
+    assert.equal(missingTarget.selection, 'device-unavailable');
+    assert.deepEqual(missingTarget.deviceChoices, ['候选 1', '候选 2']);
+    assert.equal(missingTarget.actualPrinterName, undefined);
+    assert.match(missingTarget.message, /未找到目标机「原目标机」/);
     const wrongPreview = await sendSlicedFile({
       channel: 'connect',
       filePath,
@@ -146,7 +155,7 @@ test('Connect handoff stays out of printing and completed', async () => {
             openImpl: async (url) => { opened.push(url); },
             selectPrinterImpl: async (target) => {
               selections.push(target);
-              return 'selected';
+              return 'selected\u001f试验设备  二号';
             },
           });
         },
@@ -163,7 +172,8 @@ test('Connect handoff stays out of printing and completed', async () => {
     assert.notEqual(job.state, 'completed');
     assert.equal(job.progress, null);
     assert.match(job.message, /尚未确认开印/);
-    assert.match(job.message, /Connect 已选中「试验设备二号」/);
+    assert.equal(job.handoffPrinterName, '试验设备  二号');
+    assert.match(job.message, /Connect 已读回目标设备「试验设备  二号」/);
     assert.equal(opened[0], connectImportUrl(sentPaths[0], '支架 #1 [job-1].gcode.3mf'));
     assert.equal(sentPaths[0].endsWith(path.join('slices', 'job-1', 'cx-job-1.gcode.3mf')), true);
     assert.deepEqual(selections, [{

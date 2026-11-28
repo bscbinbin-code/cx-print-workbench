@@ -84,7 +84,7 @@ export async function sendSlicedFile({
         fileName: importName,
         selectPrinterImpl,
       })
-      : 'not-requested';
+      : { status: 'not-requested' };
     return {
       ok: true,
       status: 'handed_to_connect',
@@ -92,7 +92,9 @@ export async function sendSlicedFile({
       opened: true,
       link: url,
       importName,
-      selection,
+      selection: selection.status,
+      ...(selection.actualName ? { actualPrinterName: selection.actualName } : {}),
+      ...(selection.devices?.length ? { deviceChoices: selection.devices } : {}),
       message: connectSelectionMessage(selection, printerName),
     };
   }
@@ -158,6 +160,7 @@ const selectionReasons = {
   'dropdown-unavailable': '发送窗口的设备选择控件不可用',
   'menu-unavailable': '未找到可核对的设备菜单',
   'device-unavailable': '设备菜单中未找到可选择的目标机',
+  'device-selection-unavailable': '设备已找到，但选择操作不可用',
   'selection-unconfirmed': '发送窗口未读回目标机',
   unavailable: '设备预选助手不可用',
 };
@@ -193,21 +196,27 @@ export async function inspectOrSendPreparedConnect({ fileName, printerName, conf
 async function readConnectSelection({ printerName, filePath, fileName, selectPrinterImpl }) {
   try {
     const result = await selectPrinterImpl({ printerName, filePath, fileName });
-    if (result === 'selected' || result === 'ambiguous' || Object.hasOwn(selectionReasons, result)) return result;
+    const [status, ...names] = String(result ?? '').split('\u001f');
+    if (status === 'selected') return { status, actualName: names[0] || printerName };
+    if (status === 'device-unavailable') return { status, devices: [...new Set(names.filter(name => name.trim()))] };
+    if (status === 'ambiguous' || Object.hasOwn(selectionReasons, status)) return { status };
   } catch {
-    return 'unavailable';
+    return { status: 'unavailable' };
   }
-  return 'unavailable';
+  return { status: 'unavailable' };
 }
 
-function connectSelectionMessage(result, printerName) {
+function connectSelectionMessage({ status: result, actualName, devices }, printerName) {
   if (result === 'not-requested') return CONNECT_MESSAGE;
   const target = '「' + printerName + '」';
   if (result === 'selected') {
-    return 'Connect 已选中' + target + '。请核对文件、打印盘和耗材后，在 Connect 确认发送。尚未确认开印。';
+    return 'Connect 已读回目标设备「' + actualName + '」。请核对文件、打印盘和耗材后，在 Connect 确认发送。尚未确认开印。';
   }
   if (result === 'ambiguous') {
     return 'Connect 中有多台设备名为' + target + '。请在客户端核对实体机后再发送。';
+  }
+  if (result === 'device-unavailable' && devices?.length) {
+    return 'Connect 未找到目标机' + target + '。请核对下列候选设备与所选实体机，确认后在工作台修正名称。';
   }
   return '已请求 Connect 导入，但未能确认自动选中' + target
     + '（' + selectionReasons[result] + '）。请在本次文件的发送窗口核对设备、打印盘和耗材后确认发送。';
@@ -223,6 +232,7 @@ async function runConnectHelper(command, { printerName, filePath = '', fileName,
   if (process.platform !== 'win32' || process.env.CXPRINT_OPEN_LOG) return 'unavailable';
   const script = [
     '$ErrorActionPreference = "Stop"',
+    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
     'Add-Type -Path $env:CXPRINT_CONNECT_SELECTOR -ReferencedAssemblies Accessibility, System.Core',
     command,
   ].join('\n');
@@ -238,7 +248,7 @@ async function runConnectHelper(command, { printerName, filePath = '', fileName,
     timeout: 45000,
     windowsHide: true,
   });
-  return stdout.trim();
+  return stdout.replace(/\r?\n$/, '');
 }
 
 export function openConnectUrl(url) {

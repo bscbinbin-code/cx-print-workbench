@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempDisposable, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { mkdtempDisposable, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -254,6 +254,25 @@ test('default server stores original 3MF bytes without a demo device', async t =
   const fileName = '验收 件#2.3mf';
   const fileRoute = `${modelRoute}/files?name=${encodeURIComponent(fileName)}`;
   expectInputError(await request(first.base, fileRoute, 'POST', Buffer.from('not a ZIP')));
+  const rejectedSize = await new Promise((resolve, reject) => {
+    const upload = httpRequest(new URL(fileRoute, first.base), {
+      method: 'POST',
+      headers: { 'Content-Length': 512 * 1024 * 1024 + 1 },
+      signal: AbortSignal.timeout(5000),
+    }, async response => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks)) });
+      } catch (error) {
+        reject(error);
+      }
+    });
+    upload.once('error', reject);
+    upload.end();
+  });
+  assert.match(expectStatus(rejectedSize, 413).error, /536870913 字节.*512 MiB/);
+  assert.deepEqual(await readdir(join(storage.path, 'originals')), []);
   const original = make3mf('Bambu Lab P1S');
   const file = expectStatus(await request(first.base, fileRoute, 'POST', original), 201);
   assert.equal(file.name, fileName);
@@ -269,6 +288,8 @@ test('default server stores original 3MF bytes without a demo device', async t =
   }), 201);
   const binding = `${modelRoute}/mappings/${printer.id}`;
   expectStatus(await request(first.base, binding, 'PUT', { fileId: file.id, plate: 2 }), 200);
+  const p1p = expectStatus(await request(first.base, '/api/printers', 'POST', { name: 'P1P 验收机', model: 'P1P' }), 201);
+  expectStatus(await request(first.base, modelRoute + '/mappings/' + p1p.id, 'PUT', { fileId: file.id, plate: 2 }), 409);
   assert.equal((await dashboard(first.base)).printers.find(({ id }) => id === printer.id)?.state, 'unknown');
   expectStatus(await request(first.base, `/api/printers/${printer.id}`, 'PATCH', {
     name: '验收机', model: 'A1',

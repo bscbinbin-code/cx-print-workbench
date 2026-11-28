@@ -18,6 +18,10 @@ export function redactText(text) {
     const escaped = path.resolve(home).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     out = out.replace(new RegExp(escaped, 'ig'), '<private>');
   }
+  // A field report can quote logs written by another account or platform, so
+  // hide any user-profile prefix, not only this session's home directory.
+  out = out.replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>]+/gi, '<private>');
+  out = out.replace(/(?:\/Users|\/home)\/[^/\s"'<>]+/g, '<private>');
   out = out.replace(/\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/g, '<redacted-address>');
   out = out.replace(/(access[_ -]?code|访问码|序列号|serial(?:\s*number)?)\s*[:=：]\s*\S+/gi, '$1=<redacted>');
   out = out.replace(/\b\d{2}[A-Z]\d{2}[A-Z][A-Z0-9]{8,}\b/g, '<redacted-serial>');

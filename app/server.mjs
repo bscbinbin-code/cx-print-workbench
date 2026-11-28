@@ -1,7 +1,7 @@
 import { createLanMonitor } from './lan-monitor.mjs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, writeSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
@@ -115,7 +115,7 @@ const runner = createJobRunner({
   store, device, dispatch, pollMs, mode, channel, capture: id => monitor.capture(id),
   sliceFile: createStudioSlice(process.env.CXPRINT_SLICER),
 });
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/monitor': ['index.html', 'text/html; charset=utf-8'],
@@ -285,20 +285,47 @@ async function handleModel(request, response, url, { id, section, subId }) {
   if (section === 'files' && !subId && method === 'POST') {
     const name = safeFileName(url.searchParams.get('name'));
     getModel(store.get(), id);
-    const bytes = await readBytes(request, MAX_FILE_BYTES);
-    let metadata;
-    try {
-      metadata = inspectThreeMf(bytes);
-    } catch (error) {
-      throw problem(400, error.message);
-    }
-    getModel(store.get(), id);
+    const declared = Number(request.headers['content-length']);
+    if (declared > MAX_FILE_BYTES) throw uploadTooLarge(declared);
     const fileId = randomUUID();
-    const { thumbnail, ...details } = metadata;
-    const file = { id: fileId, name, ...details, thumbnailUrl: thumbnail ? '/api/previews/' + fileId : null };
-    writeFileSync(store.originalPath(fileId), bytes, { flag: 'wx' });
-    if (thumbnail) writeFileSync(store.previewPath(fileId), thumbnail, { flag: 'wx' });
-    store.update((state) => getModel(state, id).files.push(file));
+    const original = store.originalPath(fileId);
+    const incoming = original + '.upload';
+    const upload = await open(incoming, 'wx');
+    let savedOriginal = false;
+    let savedPreview = false;
+    let file;
+    try {
+      try {
+        let received = 0;
+        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+          received += chunk.length;
+          if (received > MAX_FILE_BYTES) throw uploadTooLarge(received);
+          await upload.writeFile(chunk);
+        }
+      } finally {
+        await upload.close();
+      }
+      let metadata;
+      try {
+        metadata = inspectThreeMf(incoming);
+      } catch (error) {
+        throw problem(400, error.message);
+      }
+      getModel(store.get(), id);
+      const { thumbnail, ...details } = metadata;
+      file = { id: fileId, name, ...details, thumbnailUrl: thumbnail ? '/api/previews/' + fileId : null };
+      renameSync(incoming, original);
+      savedOriginal = true;
+      if (thumbnail) {
+        writeFileSync(store.previewPath(fileId), thumbnail, { flag: 'wx' });
+        savedPreview = true;
+      }
+      store.update((state) => getModel(state, id).files.push(file));
+    } catch (error) {
+      if (savedPreview) rmSync(store.previewPath(fileId), { force: true });
+      rmSync(savedOriginal ? original : incoming, { force: true });
+      throw error;
+    }
     return json(response, 201, file);
   }
 
@@ -433,7 +460,11 @@ async function preparedConnectSend(request, response, id) {
     item.message = '正在尝试 Connect 发送。结果未确认前请勿重复发送。';
     return item;
   }) : eligibleJob(store.get());
-  const result = await dispatch.inspectOrSend({ fileName: job.handoffName, printerName: job.printerName, confirmed });
+  const result = await dispatch.inspectOrSend({
+    fileName: job.handoffName,
+    printerName: job.handoffPrinterName ?? job.printerName,
+    confirmed,
+  });
   if (confirmed) {
     store.update(state => {
       const item = state.jobs.find(task => task.id === id);
@@ -511,6 +542,11 @@ function required(value, label, maxLength) {
     throw problem(400, label + '不能为空，长度最多 ' + maxLength + ' 个字符。');
   }
   return value.trim();
+}
+
+function uploadTooLarge(bytes) {
+  const size = (bytes / 1048576).toFixed(1);
+  return problem(413, `该 3MF 已达 ${size} MiB（${bytes} 字节），超过单文件 ${MAX_FILE_BYTES / 1048576} MiB 的上限。`);
 }
 
 async function readBytes(request, maxBytes) {

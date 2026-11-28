@@ -38,7 +38,7 @@
 
 | 工作项 | 已验证环境与结果 | 实现与尚待确认 |
 | --- | --- | --- |
-| P0 | 审查 #1–#6、代码与现有项目配置，区分官方交接、监控和历史实验。 | 生产启动采用 Connect + 直连只读。工作区尚无提交或 PR。 |
+| P0 | 审查 #1–#6、代码与现有项目配置，区分官方交接、监控和历史实验。 | 生产启动采用 Connect + 直连只读。当前提交的处理及现场卡点见[项目进度](../PROJECT_CONTEXT.md)。 |
 | P1 | Windows 回环使用实际 TLS 和 MQTT.js，认证、订阅、一次只读状态请求及错误序列号拒绝均通过。 | `app/lan-transport.mjs`。真机证书链、字段完整性、掉线恢复与 Handy 共存待验。 |
 | P2 | 审查 ha-bambulab 底层模块，按 MIT 许可复用协议、字段解析与相机帧逻辑。 | `app/lan-monitor.mjs`、`app/lan-camera.NOTICE.md`、`docs/third-party.md`。固件字段差异需脱敏样本补齐。 |
 | P3 | 本机模拟四台机器，检查报告合并、设备隔离、异常和掉线事件、任务独立回读。 | `app/server.mjs`、`scripts/device-monitor.mjs`。真机与外部 Harness 运行器待验。 |
