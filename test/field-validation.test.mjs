@@ -178,6 +178,21 @@ test('the field report redacts private paths and intranet addresses', () => {
   assert.match(text, /第一个失败步骤：切片/);
 });
 
+test('redacts user-profile prefixes from other accounts and platforms', () => {
+  for (const sample of [
+    'C:\\Users\\Other\\private\\x.log',
+    'c:/Users/Other/x.log',
+    '/Users/other/x.log',
+    '/home/other/x.log',
+  ]) {
+    const out = redactText(sample);
+    assert.equal(out.includes('Users'), false, sample);
+    assert.equal(out.includes('/home/'), false, sample);
+    assert.equal(/other/i.test(out), false, sample);
+    assert.match(out, /<private>/, sample);
+  }
+});
+
 test('send uses the saved slice and reports Bambu Connect without calling it a started print', async () => {
   const dir = workspace();
   const input = writeInput(dir);
