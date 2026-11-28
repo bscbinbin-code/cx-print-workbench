@@ -32,7 +32,6 @@ button:disabled { cursor: not-allowed; }
 .tone-active { color: #111; background: #f1f1f1; }
 .tone-error { color: #9a3b32; background: #fbeceb; }
 .shell { padding: 8px 0 48px; }
-.demo-note { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
 .notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 16px; padding: 10px 14px; border: 1px solid; border-radius: 14px; font-size: 14px; }
 .notice-warning { color: #7e4521; border-color: #ead7c0; background: #fff8ed; }
 .stage {
@@ -291,3 +290,86 @@ dialog::backdrop { background: #20253050; backdrop-filter: blur(5px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.fleet {
+  --fleet-surface: #141e25;
+  --fleet-line: #33444f;
+  --fleet-text: #f0f5f7;
+  --fleet-muted: #a9bac4;
+  --fleet-accent: #74e1c6;
+  margin-top: 32px;
+  padding: clamp(16px, 3vw, 32px);
+  background: #0b141b;
+  color: var(--fleet-text);
+  border-radius: 24px;
+}
+.fleet-heading, .fleet-card-head, .fleet-card-foot, .fleet-progress {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.fleet-heading h2 { font-size: clamp(23px, 3vw, 34px); letter-spacing: -.035em; }
+.fleet-note { color: var(--fleet-muted); padding-top: 12px; font-size: 13px; }
+.fleet-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); gap: 8px; margin: 20px 0 16px; }
+.fleet-stat { background: var(--fleet-surface); border: 1px solid var(--fleet-line); border-radius: 12px; padding: 10px 13px; }
+.fleet-stat dt { color: var(--fleet-muted); font-size: 12px; }
+.fleet-stat dd { margin: 2px 0 0; font-size: 24px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.fleet-stat[data-group="printing"] dd { color: var(--fleet-accent); }
+.fleet-stat[data-group="attention"] dd { color: #ffc889; }
+.fleet-filters { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.fleet-filters label { display: flex; align-items: center; gap: 8px; color: var(--fleet-muted); font-size: 13px; }
+.fleet-filters input, .fleet-filters select {
+  width: auto; min-width: 118px; padding: 7px 10px; border: 1px solid var(--fleet-line);
+  border-radius: 8px; background: var(--fleet-surface); color: var(--fleet-text); color-scheme: dark;
+}
+#fleet-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 292px), 1fr)); gap: 12px; margin-top: 16px; }
+.fleet-card {
+  display: flex; flex-direction: column; min-width: 0; gap: 12px; padding: 14px;
+  background: var(--fleet-surface); border: 1px solid var(--fleet-line); border-radius: 14px;
+}
+.fleet-card[data-group="printing"] { border-top: 3px solid #53bda4; }
+.fleet-card[data-group="attention"] { border-top: 3px solid #e9a657; }
+.fleet-card-head { align-items: start; }
+.fleet-card-head h3 { overflow-wrap: anywhere; }
+.fleet-model { color: var(--fleet-muted); font-size: 12px; }
+.fleet-badge {
+  align-self: start; flex: none; padding: 3px 7px; border-radius: 6px;
+  background: #273842; color: #d0dde4; white-space: nowrap; font-size: 11px; font-weight: 650;
+}
+.fleet-card[data-group="printing"] .fleet-badge { color: var(--fleet-accent); background: #163e36; }
+.fleet-card[data-group="attention"] .fleet-badge { color: #ffc889; background: #432e21; }
+.fleet-card-body { display: flex; align-items: center; gap: 12px; min-height: 54px; }
+.fleet-machine-view { flex: none; display: grid; place-items: center; width: 76px; min-height: 78px; background: #0e171e; border-radius: 10px; }
+.fleet-data { flex: 1; min-width: 0; }
+.fleet-task { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-card[data-group="offline"] .fleet-task { color: var(--fleet-muted); }
+.fleet-progress { color: var(--fleet-accent); margin-top: 6px; font-size: 12px; }
+.fleet-progress progress { min-width: 30px; width: 100%; height: 7px; border: 0; appearance: none; color: var(--fleet-accent); background: #31434b; border-radius: 10px; }
+.fleet-progress progress::-webkit-progress-bar { background: #31434b; border-radius: 10px; }
+.fleet-progress progress::-webkit-progress-value { background: #74e1c6; border-radius: 10px; }
+.fleet-progress progress::-moz-progress-bar { background: #74e1c6; border-radius: 10px; }
+.fleet-metrics, .fleet-trays { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.fleet-metrics { margin-top: 6px; color: var(--fleet-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.fleet-card-foot { margin-top: auto; border-top: 1px solid var(--fleet-line); padding-top: 10px; }
+.fleet-slot { color: var(--fleet-muted); font-size: 11px; white-space: nowrap; }
+.fleet-slot::before {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 4px;
+  border-radius: 2px; border: 1px solid #7e8b97; background: var(--spool-color, transparent);
+}
+.fleet .fleet-camera { margin-left: auto; border-color: #526775; color: var(--fleet-text); background: transparent; white-space: nowrap; }
+.fleet .fleet-camera:hover { background: #273842; }
+.fleet :focus-visible { outline-color: var(--fleet-accent); }
+.machine {
+  display: block; position: relative; width: 47px; height: 51px; border: 3px solid #9aadb9; border-radius: 5px;
+  background: linear-gradient(to bottom, #374956 24%, #637586 24% 29%, #13212b 29% 80%, #738694 80% 86%, #253c49 86%);
+}
+.machine::after { content: ''; position: absolute; top: 26%; left: 4px; width: 10px; height: 12px; background: #a1b6c1; clip-path: polygon(0 0,100% 0,100% 65%,50% 100%,0 65%); }
+.machine.moving::after { background: #74e1c6; animation: print-pass 1.5s ease-in-out infinite alternate; }
+@keyframes print-pass { to { transform: translateX(23px); } }
+.monitor-page .fleet { margin-top: 0; min-height: 58vh; }
+.monitor-page .shell, .monitor-page .topbar-inner { width: min(1480px, calc(100% - 36px)); }
+@media (max-width: 550px) {
+  .fleet-summary { grid-template-columns: repeat(2, 1fr); }
+  .fleet-heading { flex-wrap: wrap; }
+}
+.stage[hidden] { display: none; }
+.camera-panel { display: grid; gap: 12px; }
+.camera-frame { width: 100%; height: auto; border-radius: 12px; }

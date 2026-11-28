@@ -28,6 +28,7 @@ export function createStore(directory) {
     update,
     originalPath: (id) => join(directory, 'originals', id + '.3mf'),
     previewPath: (id) => join(directory, 'previews', id + '.png'),
+    photoPath: (id) => join(directory, 'slices', id, 'completed-photo'),
     sliceDir: (id) => join(directory, 'slices', id),
   };
 }

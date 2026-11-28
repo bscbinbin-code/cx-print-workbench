@@ -214,17 +214,178 @@ function renderWhenChanged(name, container, values, callback) {
   container.replaceChildren(...callback(values));
 }
 
+const monitorOnly = location.pathname === '/monitor';
+let telemetry = { message: '正在读取监控状态…', details: {} };
+const fleetStates = {
+  running: ['打印中', 'printing'],
+  prepare: ['准备中', 'printing'],
+  slicing: ['切片中', 'printing'],
+  idle: ['空闲', 'idle'],
+  finish: ['已完工', 'idle'],
+  pause: ['已暂停', 'attention'],
+  failed: ['打印失败', 'attention'],
+  init: ['连接中', 'offline'],
+  offline: ['离线', 'offline'],
+  unavailable: ['状态不可用', 'offline'],
+  no_local: ['未确认本地连接', 'offline'],
+  missing_mode: ['缺少连接模式实体', 'offline'],
+  unconfigured: ['未绑定监控', 'offline'],
+};
+const fleetGroups = [
+  ['all', '全部设备'], ['printing', '执行中'], ['idle', '空闲或完工'],
+  ['attention', '需关注'], ['offline', '无读数'],
+];
+
+async function pollTelemetry() {
+  try {
+    telemetry = await api('/api/monitor');
+  } catch {
+    telemetry = { ...telemetry, message: '监控服务不可用', details: {} };
+  }
+  renderFleet();
+  setTimeout(pollTelemetry, 5000);
+}
+
+function renderFleet() {
+  const devices = (telemetry.printers ?? dashboard.printers).map(printer => {
+    const detail = telemetry.details[printer.id] ?? { status: 'unconfigured' };
+    const [label, group] = fleetStates[detail.status] ?? fleetStates.unavailable;
+    return { ...printer, ...detail, label, group: detail.printError ? 'attention' : group };
+  });
+  const filter = $('fleet-filter').value;
+  const query = $('fleet-search').value.trim().toLowerCase();
+  const shown = devices.filter(p => (filter === 'all' || filter === p.group)
+    && [p.name, p.model, p.task].some(text => String(text ?? '').toLowerCase().includes(query)));
+  $('fleet-note').textContent = telemetry.message || (devices.length ? '' : '请先在工作台登记打印机。');
+  $('fleet-note').hidden = !$('fleet-note').textContent;
+  $('fleet-empty').hidden = !devices.length || Boolean(shown.length);
+  $('fleet-tools').hidden = !devices.length;
+
+  const counts = new Map(fleetGroups.map(([key]) => [key, 0]));
+  for (const p of devices) counts.set(p.group, counts.get(p.group) + 1);
+  counts.set('all', devices.length);
+  renderWhenChanged('fleet-summary', $('fleet-summary'), [...counts.values()], values => fleetGroups.map(([key, label], i) => {
+    const item = node('div', 'fleet-stat');
+    item.dataset.group = key;
+    item.append(node('dt', '', label), node('dd', '', String(values[i])));
+    return item;
+  }));
+  renderWhenChanged('fleet', $('fleet-cards'), shown, cards => cards.map(printerCard));
+}
+
+function printerCard(printer) {
+  const card = node('article', 'fleet-card');
+  card.dataset.group = printer.group;
+  const header = node('header', 'fleet-card-head');
+  const identity = node('div');
+  identity.append(node('h3', '', printer.name));
+  if (printer.model) identity.append(node('p', 'fleet-model', printer.model));
+  header.append(identity, node('span', 'fleet-badge', printer.printError ? '设备报警' : printer.label));
+
+  const printing = printer.status === 'running';
+  const machine = node('span', 'machine' + (printing ? ' moving' : ''));
+  machine.setAttribute('aria-hidden', 'true');
+  const visual = node('div', 'fleet-machine-view');
+  visual.append(machine);
+  const data = node('div', 'fleet-data');
+  if (printer.task) {
+    const task = node('p', 'fleet-task', printer.task);
+    task.title = printer.task;
+    data.append(task);
+  }
+  if (printer.progress != null) {
+    const line = node('div', 'fleet-progress');
+    const bar = node('progress');
+    bar.max = 100;
+    bar.value = printer.progress;
+    bar.setAttribute('aria-label', '打印进度');
+    line.append(bar, node('strong', '', printer.progress + '%'));
+    data.append(line);
+  }
+  const metrics = [];
+  if (printer.remainingSeconds != null) metrics.push('剩余 ' + (printer.remainingSeconds ? formatEta(printer.remainingSeconds) : '0 分钟'));
+  if (printer.currentLayer != null && printer.totalLayers > 0) metrics.push('层 ' + printer.currentLayer + ' / ' + printer.totalLayers);
+  if (printer.nozzle) metrics.push('喷嘴 ' + printer.nozzle.value + ' ' + printer.nozzle.unit);
+  if (printer.bed) metrics.push('热床 ' + printer.bed.value + ' ' + printer.bed.unit);
+  if (printer.chamber) metrics.push('腔温 ' + printer.chamber.value + ' ' + printer.chamber.unit);
+  if (printer.errors?.length) metrics.push('异常 ' + printer.errors.map(error => error.code).join('、'));
+  const specs = node('ul', 'fleet-metrics');
+  specs.append(...metrics.map(metric => node('li', '', metric)));
+  if (metrics.length) data.append(specs);
+  const body = node('div', 'fleet-card-body');
+  if (printer.group !== 'offline') body.append(visual);
+  if (data.childElementCount) body.append(data);
+  card.append(header);
+  if (body.childElementCount) card.append(body);
+
+  const footer = node('footer', 'fleet-card-foot');
+  if (printer.trays?.length) {
+    const trays = node('ul', 'fleet-trays');
+    for (const tray of printer.trays) {
+      const description = tray.label + ' · ' + (tray.state === 'loaded' ? tray.material || '材质未知'
+        : tray.state === 'empty' ? '空槽' : '读取不可用');
+      const slot = node('li', 'fleet-slot', tray.label);
+      slot.title = description;
+      if (tray.color) slot.style.setProperty('--spool-color', tray.color);
+      trays.append(slot);
+    }
+    footer.append(trays);
+  }
+  if (printer.hasCamera) {
+    const camera = button('摄像头', 'button-small button-outline fleet-camera', () => showCamera(printer));
+    camera.setAttribute('aria-label', '打开' + printer.name + '摄像头');
+    footer.append(camera);
+  }
+  if (footer.childNodes.length) card.append(footer);
+  return card;
+}
+
+function showCamera(printer) {
+  const content = node('div', 'camera-panel');
+  const image = node('img', 'camera-frame');
+  image.alt = printer.name + ' 的摄像头画面';
+  image.hidden = true;
+  const status = node('p', 'muted', '正在读取摄像头…');
+  content.append(status, image);
+  showDialog(printer.name + ' · 摄像头', content);
+  let currentUrl;
+  async function refresh() {
+    if (!$('dialog').open || !image.isConnected) {
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+      return;
+    }
+    try {
+      const frame = await fetch(getPath('printers', printer.id, 'camera'), { cache: 'no-store' });
+      if (!frame.ok) throw new Error();
+      const next = URL.createObjectURL(await frame.blob());
+      image.src = next;
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
+      currentUrl = next;
+      image.hidden = false;
+      const captured = new Date(frame.headers.get('X-CX-Captured-At') ?? '');
+      status.textContent = Number.isFinite(captured.getTime())
+        ? '最近取帧 ' + captured.toLocaleTimeString() : '画面已更新';
+    } catch {
+      image.hidden = true;
+      status.textContent = '摄像头画面不可用';
+    }
+    setTimeout(refresh, 1500);
+  }
+  void refresh();
+}
+
 function render() {
+  renderFleet();
   const environment = $('environment');
   environment.dataset.mode = dashboard.mode ?? '';
   environment.textContent = dashboard.channel === 'connect'
     ? '送印方式 · Bambu Connect'
+    : dashboard.channel === 'ha-bambulab' ? '送印方式 · 局域网 ha-bambulab'
     : dashboard.channel === 'bambuddy'
       ? '送印方式 · 局域网 Bambuddy'
       : dashboard.mode === 'demo'
         ? '演示模式'
         : connectionFailure ? '连接失败' : '连接中';
-  $('demo-note').hidden = dashboard.mode !== 'demo';
   const warning = connectionFailure || dashboard.connectionError;
   $('connection').hidden = !warning;
   $('connection-text').textContent = warning || '';
@@ -341,6 +502,18 @@ function createJobRows(jobs) {
         artifact.download = 'sliced.gcode.3mf';
         meta.append(artifact);
       }
+      if (dashboard.connectSendTest && job.channel === 'connect' && job.state === 'handed_to_connect' && job.sliceVerified
+          && job.handoffName && !job.connectSendResult) {
+        meta.append(button('测试代点发送', 'button-small button-outline', () => openConnectSendTest(job)));
+      }
+      if (job.photoType) {
+        const photo = node('a', '', '查看完工照片');
+        photo.href = getPath('jobs', job.id, 'photo');
+        photo.target = '_blank';
+        photo.rel = 'noopener';
+        meta.append(photo);
+      }
+      if (job.photoUnavailable) meta.append(node('span', '', '完工照片不可用'));
       if (Number.isFinite(job.etaSeconds) && job.etaSeconds > 0 && !finalStates.has(toKey(job.state))) {
         meta.append(node('span', '', '预计 ' + formatEta(job.etaSeconds)));
       }
@@ -349,6 +522,47 @@ function createJobRows(jobs) {
       if (meta.children.length) row.append(meta);
       return row;
     });
+}
+
+function openConnectSendTest(job) {
+  const endpoint = getPath('jobs', job.id, 'connect-send');
+  const form = node('form', 'form');
+  const status = node('p', 'muted');
+  status.setAttribute('role', 'status');
+  const confirm = node('input');
+  confirm.type = 'checkbox';
+  confirm.required = true;
+  const label = node('label', 'check-field');
+  label.append(confirm, node('span', '', '我已核对 Connect 中的文件、目标机和料槽，确认打印盘为空，并授权脚本发送。'));
+  form.append(
+    node('p', '', [job.printerName, '盘 ' + job.plate, job.handoffName].join(' · ')),
+    node('p', 'muted', '先在 Connect 保留本任务的发送窗口，核对并完成供料映射。'),
+    status, button('重新核对 Connect', 'button-outline', check), label, formActions('确认并代点发送'),
+  );
+  const submit = form.querySelector('[type="submit"]');
+  let ready = false;
+  const updateButton = () => { submit.disabled = !ready || !confirm.checked; };
+  confirm.addEventListener('change', updateButton);
+  async function check() {
+    ready = false;
+    confirm.checked = false;
+    updateButton();
+    status.textContent = '正在读取 Connect 当前窗口。';
+    try {
+      const result = await api(endpoint);
+      ready = result.status === 'ready';
+      status.textContent = result.message;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+    updateButton();
+  }
+  form.addEventListener('submit', mutate(async () => {
+    const result = await api(endpoint, 'POST', { confirmed: confirm.checked });
+    if (result.status === 'blocked') throw new Error(result.message);
+  }, closeDialog));
+  showDialog('Connect 代点发送测试', form);
+  void check();
 }
 
 function openImport(modelId) {
@@ -600,7 +814,8 @@ function openPrint(modelId) {
     text.append(node('strong', '', printer?.name ?? '不可见设备（' + mapping.printerId + '）'));
     text.append(node('span', 'printer-detail', (file?.name ?? '缺少文件') + ' · 盘 ' + mapping.plate));
     line.append(selection, text);
-    if (dashboard.channel === 'bambuddy') line.append(statusPill(printer?.state ?? 'offline'));
+    if (printer?.reason) text.append(node('span', 'printer-detail', printer.reason));
+    if (dashboard.channel !== 'connect') line.append(statusPill(printer?.state ?? 'offline'));
     choices.append(line);
   }
 
@@ -613,7 +828,7 @@ function openPrint(modelId) {
   let requestPrinterId = '';
   const form = node('form', 'form');
   const submitHint = viaConnect
-    ? '工作台会切片并打开 Connect。由 Connect 显示实体打印机是否可发送。'
+    ? '工作台会切片并在 Connect 中选择同名设备。请在 Connect 核对设备和耗材后确认发送。'
     : '仅空闲设备可提交新任务。';
   form.append(node('p', 'muted', submitHint), choices, confirmField, formActions(viaConnect ? '切片并打开 Connect' : '确认并提交'));
   const submit = form.querySelector('[type="submit"]');
@@ -658,8 +873,19 @@ $('dialog').addEventListener('cancel', (event) => {
 $('dialog').addEventListener('close', () => {
   if (initialFocus?.isConnected) initialFocus.focus();
 });
-void reload();
-setInterval(() => {
-  if (!document.hidden && !formBusy) void reload();
-}, 1000);
+$('fleet-search').addEventListener('input', renderFleet);
+$('fleet-filter').addEventListener('change', renderFleet);
+if (monitorOnly) {
+  document.body.classList.add('monitor-page');
+  document.title = 'CX Print · 打印机监控';
+  document.querySelector('.stage').hidden = true;
+  $('environment').textContent = '只读监控';
+  $('monitor-link').hidden = true;
+} else {
+  void reload();
+  setInterval(() => {
+    if (!document.hidden && !formBusy) void reload();
+  }, 1000);
+}
+void pollTelemetry();
 

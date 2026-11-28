@@ -199,7 +199,7 @@ test('live application uses each selected printer’s file and reads back only i
     BAMBUDDY_URL: fake.url,
     BAMBUDDY_API_KEY: token,
     DDY_SLICE_PRESETS_JSON: '',
-  });
+  }, ['--import=data:text/javascript,globalThis.CxBambuddyFixture=true']);
   const initial = await dashboard(base);
   assert.equal(initial.mode, 'live');
   assert.equal(initial.channel, 'bambuddy');

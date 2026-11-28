@@ -1,3 +1,4 @@
+import { createLanMonitor } from './lan-monitor.mjs';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, writeSync } from 'node:fs';
@@ -10,8 +11,8 @@ import { createStore } from './store.mjs';
 import { inspectThreeMf } from './three-mf.mjs';
 import { demoDisabledMessage } from './demo.mjs';
 import { createBambuddy, knownModel } from './bambuddy.mjs';
-import { checkConnectReadiness, selectedChannel, sendSlicedFile } from './send-channel.mjs';
-import { createJobRunner, isActiveJob, problem } from './jobs.mjs';
+import { checkConnectReadiness, inspectOrSendPreparedConnect, selectedChannel, sendSlicedFile } from './send-channel.mjs';
+import { connectTrackingFilename, createJobRunner, isActiveJob, problem } from './jobs.mjs';
 import { createStudioSlice } from './studio-slicer.mjs';
 
 const demoDisabled = process.argv.includes('--demo')
@@ -46,6 +47,11 @@ if (!store.get().mode) {
 }
 
 const channel = selectedChannel(process.env);
+const connectSendTest = channel === 'connect' && process.env.CXPRINT_CONNECT_SEND_TEST === '1';
+if (channel !== 'connect' && !(globalThis.CxBambuddyFixture === true && channel === 'bambuddy')) {
+  writeSync(2, '当前部署使用官方 Bambu Connect 发单。请设置 CXPRINT_CHANNEL=connect。\n');
+  process.exit(1);
+}
 let connectReadiness;
 let connectCheckedAt = 0;
 
@@ -61,10 +67,23 @@ let device;
 let dispatch;
 if (channel === 'connect') {
   device = createConnectPrinters(store);
+  let handoff = Promise.resolve();
+  function enqueueConnect(operation) {
+    const next = handoff.then(operation);
+    handoff = next.catch(() => {});
+    return next;
+  }
   dispatch = {
-    async send(input) {
-      return sendSlicedFile({ channel: 'connect', filePath: input.path, name: input.name, env: process.env });
+    send(input) {
+      return enqueueConnect(() => sendSlicedFile({
+        channel: 'connect',
+        filePath: input.path,
+        name: input.name,
+        jobId: input.jobId,
+        printerName: input.printerName,
+      }));
     },
+    inspectOrSend(input) { return enqueueConnect(() => inspectOrSendPreparedConnect(input)); },
   };
 } else if (channel === 'bambuddy') {
   device = createBambuddy({
@@ -89,13 +108,17 @@ if (channel === 'connect') {
   writeSync(2, '发单通道未配置，不能改用演示计时。\n');
   process.exit(1);
 }
+const monitor = createLanMonitor({
+  onObservation: (id, detail) => runner.observe(id, detail),
+});
 const runner = createJobRunner({
-  store, device, dispatch, pollMs, mode, channel,
+  store, device, dispatch, pollMs, mode, channel, capture: id => monitor.capture(id),
   sliceFile: createStudioSlice(process.env.CXPRINT_SLICER),
 });
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/monitor': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -120,13 +143,47 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (method === 'GET' && path === '/api/health') return json(response, 200, { mode, channel });
+    if (method === 'GET' && path === '/api/monitor') {
+      return json(response, 200, monitor.dashboard(store.get().connectPrinters ?? []));
+    }
+    if (method === 'GET' && path === '/api/monitor/events') {
+      const after = Number(url.searchParams.get('after') ?? 0);
+      if (!Number.isSafeInteger(after) || after < 0) throw problem(400, '事件游标无效。');
+      return json(response, 200, { events: monitor.events(after) });
+    }
+    const statusRoute = /^\/api\/printers\/([\w-]+)\/status$/.exec(path);
+    if (method === 'GET' && statusRoute) {
+      const view = monitor.dashboard(store.get().connectPrinters ?? []);
+      const printer = view.printers.find(item => item.id === statusRoute[1]);
+      if (!printer) throw problem(404, '找不到该打印机。');
+      return json(response, 200, { ...printer, ...view.details[printer.id] });
+    }
+    const cameraRoute = /^\/api\/printers\/([\w-]+)\/camera$/.exec(path);
+    if (method === 'GET' && cameraRoute) {
+      const registered = store.get().connectPrinters ?? [];
+      if (!registered.some(printer => printer.id === cameraRoute[1])) throw problem(404, '找不到该打印机。');
+      const frame = await monitor.capture(cameraRoute[1]).catch(() => null);
+      if (!frame) throw problem(503, '未取得新鲜摄像头画面，请检查相机配置和本地连接。');
+      response.setHeader('X-CX-Captured-At', frame.capturedAt);
+      return reply(response, 200, frame.bytes, frame.type);
+    }
+    const photoRoute = /^\/api\/jobs\/([\w-]+)\/photo$/.exec(path);
+    if (method === 'GET' && photoRoute) {
+      const job = store.get().jobs.find(item => item.id === photoRoute[1] && item.photoType);
+      if (!job) throw problem(404, '没有完工照片。');
+      return reply(response, 200, readFileSync(store.photoPath(job.id)), job.photoType);
+    }
     if (method === 'GET' && path === '/api/dashboard') return json(response, 200, await getDashboard());
     if (method === 'POST' && path === '/api/jobs') return submitJob(request, response).catch((error) => sendError(response, error));
+    const connectSendRoute = /^\/api\/jobs\/([\w-]+)\/connect-send$/.exec(path);
+    if (connectSendRoute && (method === 'GET' || method === 'POST')) {
+      return await preparedConnectSend(request, response, connectSendRoute[1]);
+    }
     const sliceRoute = /^\/api\/jobs\/([\w-]+)\/slice$/.exec(path);
     if (method === 'GET' && sliceRoute) {
       const job = store.get().jobs.find((item) => item.id === sliceRoute[1] && item.sliceVerified);
       if (!job) throw problem(404, '没有可下载的已核对切片文件。');
-      const artifact = join(store.sliceDir(job.id), 'sliced.gcode.3mf');
+      const artifact = join(store.sliceDir(job.id), job.sliceFilename === connectTrackingFilename(job.id) ? job.sliceFilename : 'sliced.gcode.3mf');
       const file = await open(artifact).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
         throw problem(404, '切片文件已不存在。');
@@ -158,6 +215,7 @@ const server = http.createServer(async (request, response) => {
       const input = await readJson(request);
       const id = printerRoute[1];
       const printer = await upstream(() => device.savePrinter(printerInput(input, !!id), id));
+      monitor.register(store.get().connectPrinters ?? []);
       return json(response, id ? 200 : 201, printer);
     }
 
@@ -175,6 +233,8 @@ const server = http.createServer(async (request, response) => {
 });
 
 runner.start();
+monitor.register(store.get().connectPrinters ?? []);
+server.on('close', () => monitor.close());
 server.listen(port, '127.0.0.1', () => {
   const address = 'http://127.0.0.1:' + server.address().port;
   console.log('DDY ' + mode + ' · ' + channel + ' · ' + address);
@@ -198,7 +258,7 @@ async function getDashboard() {
   }
   const state = store.get();
   const jobs = state.jobs.map(({ requestId, upstreamId, ...job }) => job).reverse();
-  return { mode, channel, connect, connectionError, printers, models: state.models, jobs };
+  return { mode, channel, connect, connectSendTest, connectionError, printers, models: state.models, jobs };
 }
 
 async function handleModel(request, response, url, { id, section, subId }) {
@@ -328,14 +388,14 @@ async function submitJob(request, response) {
     if (state.jobs.some((job) => job.printerId === printerId && isActiveJob(job))) {
       throw problem(409, '这台打印机已有进行中或待确认的任务，请先查看任务状态。');
     }
-    if (channel === 'bambuddy' && printer.state !== 'idle') {
-      throw problem(409, '该打印机当前不可用，请确认设备空闲后再提交。');
+    if (channel !== 'connect' && printer.state !== 'idle') {
+      throw problem(409, printer.reason || '该打印机当前不可用，请确认设备空闲后再提交。');
     }
     if (connect && !connect.ready) throw problem(503, connect.message);
 
     const timestamp = new Date().toISOString();
     const job = {
-      id: randomUUID(), requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
+      id: randomUUID(), channel, requestId, modelId, modelName: model.name, printerId, printerName: printer.name,
       fileId: file.id, fileName: file.name, plate: mapping.plate, state: 'queued',
       progress: null, etaSeconds: null,
       message: '任务已创建，准备按原始 3MF 里的参数切片。',
@@ -348,6 +408,41 @@ async function submitJob(request, response) {
   if (result.isNew) {
     void runner.run(result.job, printer).catch(() => console.error('无法保存任务状态：' + result.job.id));
   }
+}
+
+async function preparedConnectSend(request, response, id) {
+  if (!connectSendTest) throw problem(404, 'Connect 代点发送试验未开启。');
+  const confirmed = request.method === 'POST';
+  if (confirmed && (await readJson(request)).confirmed !== true) {
+    throw problem(400, '请先核对文件、实体机和装料，确认空盘后授权发送。');
+  }
+  function eligibleJob(state) {
+    const job = state.jobs.find(item => item.id === id);
+    if (!job) throw problem(404, '找不到该打印任务。');
+    if (job.channel !== 'connect' || !job.sliceVerified || !job.handoffName || job.state !== 'handed_to_connect' || job.connectSendResult) {
+      throw problem(409, '该任务无法代点发送。已尝试发送的任务请先在 Connect 和目标机核对。');
+    }
+    if (state.jobs.some(item => item.id !== id && item.printerId === job.printerId && isActiveJob(item))) {
+      throw problem(409, '同一打印机已有正在处理的任务，请先核对目标机。');
+    }
+    return job;
+  }
+  const job = confirmed ? store.update(state => {
+    const item = eligibleJob(state);
+    item.connectSendResult = 'pending';
+    item.message = '正在尝试 Connect 发送。结果未确认前请勿重复发送。';
+    return item;
+  }) : eligibleJob(store.get());
+  const result = await dispatch.inspectOrSend({ fileName: job.handoffName, printerName: job.printerName, confirmed });
+  if (confirmed) {
+    store.update(state => {
+      const item = state.jobs.find(task => task.id === id);
+      item.connectSendResult = result.status === 'blocked' ? null : result.status;
+      if (item.state === 'handed_to_connect') item.message = result.message;
+      item.updatedAt = new Date().toISOString();
+    });
+  }
+  return json(response, 200, result);
 }
 
 function assertMatchingPrinterModel(file, printer) {

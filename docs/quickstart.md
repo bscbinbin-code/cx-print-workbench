@@ -1,40 +1,37 @@
-# 验证版启动与实机测试
+# Windows 公测部署与首次使用
 
-## 启动
+## 从 ZIP 或 Git 安装
 
-1. 准备 Node.js 24 或更新版本。把 `.env.example` 复制为 `.env`。
-2. 在 `.env` 设置 `CXPRINT_SLICER`，指向本机 `bambu-studio.exe`。路径含空格时加引号。
-3. 在仓库根目录运行 `npm start`，打开 `http://127.0.0.1:4173`。
-4. 页面标题栏显示当前发单通道。测试另一条通道时，先更新 `.env` 再重启服务。
-
-## 用真实项目文件试切片
-
-在 Bambu Studio 保存一份含机型、喷嘴和工艺设置的短时单盘 3MF。仓库的 `field/samples/short-single-plate.3mf` 用于自动化测试。
-
-只装了 Bambu Studio 的电脑可以直接运行预检。它用网页同款规则检查机型、喷嘴、工艺预设、所选打印盘、缩略图和预计时间，并将产物与报告写到 `field/work/`。
+在连接打印机的 Windows 10/11 x64 电脑上登录日常 Windows 账号。将公测 ZIP 完整解压，或用下面的命令检出同一版本。在本机可写目录运行 `setup-windows.cmd`。路径可以包含空格和中文。
 
 ```powershell
-node --env-file-if-exists=.env scripts/field-precheck.mjs --input "<项目 3MF 的路径>" --plate 1
+git clone --branch v0.2.0-beta.1 https://github.com/bscbinbin-code/cx-print-workbench.git
+cd cx-print-workbench
+.\setup-windows.cmd
 ```
 
-## 第一次用 Bambu Connect 试打
+脚本复用已安装的 Node.js 24+ 与拓竹客户端。缺少 Node.js 时，把校验过的官方运行时解压到本项目的 `.cxprint-runtime/`。缺少 Bambu Studio 或 Bambu Connect 时，下载并校验对应的官方安装包，打开安装窗口，由用户处理安装提示。脚本识别 Studio 的实际路径，验证当前 Windows 用户的 `bambu-connect` 协议入口，生成或补全本机 `.env`，按 `package-lock.json` 安装依赖，并打开 Connect 和[本地工作台](http://127.0.0.1:4173/)。 [Node.js 下载](https://nodejs.org/en/download) · [Bambu Studio 发布页](https://github.com/bambulab/BambuStudio/releases) · [Bambu Connect 官方说明](https://wiki.bambulab.com/en/software/bambu-connect)
 
-1. 在同一台 Windows 电脑安装 Bambu Connect，登录后确认设备页能看到目标机。本机目标为 `X2DOOM`（X2D）。默认使用 `CXPRINT_CHANNEL=connect`，Connect 可以在打开工作台时保持关闭。
-2. 导入为目标机保存的短时单盘项目 3MF，并把它绑定到该打印机和盘号。已有绑定时直接用模型卡片选机。确认空盘后，点击一次「切片并打开 Connect」。
-3. 工作台自动检查导入入口、切片并核对产物。切片可从任务栏下载，也保存在 `data/live/slices/<任务 ID>/`。网页显示「已请求 Connect 导入」时，检查客户端是否弹出本次文件的导入窗口。
-4. 在 Connect 确认导入，核对目标设备在线且可用，以及文件、盘号、耗材和预计时间，然后发送。看到指定设备实际开始打印，才算首次送印通过。按 [实机验收表](field-validation.md) 记录结果。
+保持启动终端开启。同一目录再次运行脚本会复用已装组件、有效配置和匹配锁文件的依赖。已运行的 Connect 工作台会直接打开现有页面。已设置的监控凭据留在自己的 `.env` 中。
 
-网页显示的是本地交接状态，设备在线和任务进度由 Connect 显示。若无弹窗，先检查 Connect 是否已有这次导入。需要手动打开时，从原任务下载产物，无需重新切片或再次提交。
+## 连接自己的打印机
 
-## 用 Bambuddy 验证网页定向开印与状态回读
+1. 在官方 Connect 中登录自己的拓竹账号，确认目标设备显示在列表里。官方登录、设备绑定及首次安装提示由账号或设备所有者处理。
+2. 在工作台登记该实体机在 Connect 中的名称和机型，导入自己已经配置好打印参数的 Bambu Studio 项目 3MF，为目标机绑定源文件与盘号。
+3. 选短时样件，确认空盘后提交一次。在 Connect 核对文件、打印机、盘号与耗材，再确认发送。用真机屏幕确认开印。 [实机验收](field-validation.md)
+4. 需要监控时，按[局域网监控](lan-monitor.md)在本机填写该机的 IP、序列号和 Access Code 后重启。基础打印交接可先单独验证。
 
-1. 在 `.env` 设置 `CXPRINT_CHANNEL=bambuddy`、`BAMBUDDY_URL`，以及启用认证时的 `BAMBUDDY_API_KEY`。测试基线为 [Bambuddy v1.3.2](pinned-bambuddy.md)。密钥需能读取设备状态、上传文件和提交队列。
-2. 在 Bambuddy 添加试验设备，使其在线、空闲并允许局域网打印。网络模式、清盘确认与队列审核按试验设备当前配置处理。切片仍由本机 Studio 命令行完成。
-3. 在网页为同一模型绑定两台设备各自的源 3MF 和打印盘。确认目标设备空盘，选择其中一台并提交一次。核对队列目标、文件和盘号，确认设备真实开印，以及另一台未收到这单。
-4. 等这单结束，核对网页和目标设备的结果。更换目标复测，再按 [实机验收表](field-validation.md) 记录版本、机型、固件和首个失败步骤。
+如果重选设备后料槽显示 `?` 或「发送」变灰，打开供料菜单，核对切片要求及目标机报告的材质。实际装料匹配并完成供料映射后继续。 [P7 实测](connect-ui-validation.md)
 
-如需跳过网页单独验证文件进入 Bambuddy 队列，可在预检通过、现场确认设备可试打后，向明确的设备 ID 提交一次。网页试打和独立命令是两次提交，单轮选择其中一个入口。
+## 给部署 Agent 的命令
 
-```powershell
-node --env-file-if-exists=.env scripts/field-send.mjs --printer-id "<Bambuddy 中的打印机 ID>"
-```
+| 命令 | 结果 |
+| --- | --- |
+| `.\setup-windows.cmd -CheckOnly` | 只读检查，输出 JSON。退出码 `0` 代表四项就绪，`2` 代表缺少组件，`1` 代表执行错误。 |
+| `.\setup-windows.cmd -PrepareOnly` | 安装缺失组件并配置工作台，完成后退出。可在 Windows 交互会话中调用，以便用户处理官方安装窗口。 |
+| `.\setup-windows.cmd -StudioPath "D:\Apps\Bambu Studio\bambu-studio.exe"` | 使用自定义 Studio 安装位置，更新该项配置并启动。 |
+| `.\setup-windows.cmd` | 准备组件后启动本地工作台。用 `GET /api/health` 确认 `mode` 为 `live`、`channel` 为 `connect`，再用 `GET /api/dashboard` 核对 `connect.ready`。 |
+
+Agent 安装完先核对启动和官方客户端就绪，让用户在官方窗口完成登录并确认打印机。首次部署无需提交打印任务。需要定位问题时保留命令的退出码和错误文本，省略设备地址、序列号和访问码。 [Agent 交接](agent-handoff.md)
+
+若 Connect 已安装但协议检查失败，请在用于启动工作台的同一 Windows 账号里打开或修复 Connect，再运行检查。若 `4173` 已被其他程序使用，在本机 `.env` 设置可用的 `DDY_PORT` 后重新启动。已有 Node.js 和两款官方客户端时，仍可用 `npm.cmd ci` 和 `npm.cmd start` 手动启动。

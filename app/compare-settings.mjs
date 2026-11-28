@@ -44,7 +44,7 @@ export function compareProjectSettings(source, sliced, options = {}) {
   }
 
   const ok = differences.length === 0;
-  return { ok, differences, conclusion: ok ? '一致' : conclusionFor(differences) };
+  return { ok, differences, ...(options.includeMaterials ? { materials: slicedInfo.materials(plate) } : {}), conclusion: ok ? '一致' : conclusionFor(differences) };
 }
 
 function compareValue(differences, field, expected, actual) {
@@ -91,6 +91,19 @@ function readProject(bytes) {
   collectPlateKey(bytes, entries, 'metadata/model_settings.config', 'plater_id', plates);
   collectPlateKey(bytes, entries, 'metadata/slice_info.config', 'index', plates);
   return {
+    materials(plate) {
+      const xml = readEntry(bytes, entries.get('metadata/slice_info.config'))?.toString('utf8') ?? '';
+      const block = [...xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/gi)]
+        .map(match => match[1]).find(value => value.match(/key="index"\s+value="(\d+)"/)?.[1] === String(plate));
+      const count = settings?.filament_type?.length ?? settings?.filament_settings_id?.length;
+      if (!block || !Number.isInteger(count) || count < 1 || count > 256) return null;
+      const used = [...block.matchAll(/<filament\s+([^>]+)>/gi)].map(match => {
+        const attrs = Object.fromEntries([...match[1].matchAll(/([\w]+)="([^"]*)"/g)].map(a => [a[1], a[2]]));
+        return { id: Number(attrs.id), type: attrs.type, color: attrs.color };
+      });
+      if (used.some(m => !Number.isInteger(m.id) || m.id < 1 || m.id > count)) return null;
+      return { count, used };
+    },
     hasSettings: settings !== null,
     printerModel: textSetting(settings, 'printer_model'),
     nozzle: nozzleSetting(settings),

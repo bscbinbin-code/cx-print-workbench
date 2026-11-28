@@ -1,24 +1,34 @@
 # Agent 协作规则
 
-新的 Agent 不依赖上一轮聊天记录。先读 [README.md](README.md) 和 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)，再读 [docs/goals.md](docs/goals.md)、[docs/features.md](docs/features.md)、[docs/architecture.md](docs/architecture.md) 和 [docs/decisions.md](docs/decisions.md)。
+新对话先读 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) 顶部的当前方向，再按任务打开专项手册。日常入口见 [README.md](README.md)。
 
-当前交接是 [docs/agent-handoff.md](docs/agent-handoff.md)。进度见 [docs/dispatch.md](docs/dispatch.md)。哪些已经验证、哪些只是代码，以 PROJECT_CONTEXT.md 为准。`legacy/`、`documents.md` 和标明 2026-11-26 的文档只代表当时的范围。
+[开发交接](docs/agent-handoff.md)列出代码入口。[需求与实测进度](PROJECT_CONTEXT.md)集中维护当前阻塞和验证结果。旧路线与现场记录从[历史索引](legacy/README.md)查阅。
+
+## 多对话接手
+
+每个开发对话从本仓库根目录开始。先读 PROJECT_CONTEXT.md 顶部的当前方向，再按任务打开相应代码和验收记录。完成一个阶段后，把决定、修改入口、验证结果、现场缺口和下一步写回项目文件。同一工作区的对话共享这些文件；使用其他检出目录时先同步对应版本。修改前核对 git status 和相关 diff，保留其他对话正在进行的改动。[Codex 项目指引](https://developers.openai.com/codex/guides/agents-md/)
+
+## 部署给使用者
+
+- 先读 [Windows 公测部署](docs/quickstart.md)。在用户的交互 Windows 会话运行 `setup-windows.cmd -CheckOnly`，再用 `setup-windows.cmd -PrepareOnly` 安装与配置缺失项。完成后运行 `setup-windows.cmd` 启动。
+- 核对 `/api/health` 和 `/api/dashboard` 的 Connect 导入状态。官方安装提示、账号登录和设备确认由使用者在本机处理。用户自己的模型、设备配置和访问码留在本机。
 
 ## 技术约束
 
-- 产品入口是本仓库的本地单页。浏览器只访问本服务。页面提交后调用本机 Bambu Studio 命令行切片，核对通过才把切好的文件交给 Bambu Connect。不要把 Bambuddy 当作默认切片器。只有用户显式把 `CXPRINT_CHANNEL` 设为 `bambuddy` 时才走局域网备选。
-- 演示模式已停用。不要用计时完成代替切片或开印。
+- 产品入口是本仓库的本地单页。浏览器只访问本服务。页面提交后调用本机 Bambu Studio 命令行切片，核对通过后走已选发单通道。当前仅走官方 Connect 移交并由用户最终发送。监控使用独立局域网只读连接，保留官方云与 Handy。Bambuddy 和 HA 发单用于历史对照。
+- 产品页面只读取本机保存的设备、模型和实际任务。替身仅用于代码验证。实机状态以设备证据为准。
 - 导入后的 3MF 按原字节保存。改名、归组和删除集合只改管理记录。
 - 一个模型集合里，一台物理打印机只绑定一个源文件和一个打印盘。
 - 发单前要核对切片产物仍是原 3MF 的机型、喷嘴、工艺和打印盘，并且产物带有该盘缩略图和预计时间。对不上就不发单。回执不清楚时不自动重试。
 - 用户提交前必须确认空盘。不要关闭打印机原有的安全检查。
-- 摄像头、QQ、循环打印、耗材库存核对、异地访问和运行时大模型不是当前范围。
+- Connect 验收包含实际装料、读回目标机和用户最终确认。独立验收 MQTT、相机取新帧和同任务完工抓拍。QQ、外部 Harness 和外网监控列入后续。设备事件由本地固定规则产生。
 - 访问码、序列号、内网地址、API 密钥和用户私有模型不要写入仓库。`.env` 与 `data/` 保持忽略。
 
 ## 修改原则
 
 - 先核对目标文档和相关代码，再改。没有用户要求时，不重构、不升级依赖、不改运行模式的默认值。
 - 页面行为以 `docs/features.md` 为准，产品范围以 `docs/goals.md` 为准。新的长期目标写回这些文档，不要只留在对话里。
+- 新增或修改外部交接时，沿用用户在工作台的选择，自动完成可核验的准备步骤。按[产品目标](docs/goals.md#交接体验)和[实机验收](docs/field-validation.md)核对下游实际选中的目标与用户需要操作的步骤。
 - 推测性的复杂分支先说明问题、概率和成本，得到同意再做。
 - 保留他人未提交的改动。不要强推，不要在用户确认前创建远程仓库或推送。
 

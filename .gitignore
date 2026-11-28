@@ -1,5 +1,7 @@
 node_modules/
 .npm-cache/
+.cxprint-runtime/
+dist/
 .env
 .env.*
 !.env.example

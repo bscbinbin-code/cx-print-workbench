@@ -1,23 +1,11 @@
-# Agent 交接
+# 开发交接
 
-本版本用于官方 Connect 首次试打。接手时依次读 [项目上下文](../PROJECT_CONTEXT.md)、[现场启动指南](quickstart.md)和[进度](dispatch.md)。历史开发证据保留在 [机型实测记录](../documents.md)和 [Windows 安装记录](evidence/windows.md)。
+部署公测包时执行 [Windows 公测部署](quickstart.md) 中的 Agent 命令。仓库 ZIP 和 Git 检出使用同一套脚本，最终以 `/api/health` 和 `/api/dashboard` 返回为准。
 
-## 主流程
+从[项目进度](../PROJECT_CONTEXT.md)了解证据，按[快速启动](quickstart.md)进入新路线。生产打印由 Studio CLI 切片、Connect 官方确认。现有网页继续使用独立本地设备服务。
 
-网页按所选设备匹配项目 3MF 与盘号。Bambu Studio CLI 按文件中保存的参数切片。产物校验通过后，Windows 按需唤起 Bambu Connect。Connect 需要确认导入，并由接收方核对实体设备和盘号后发送。
+P0–P7 的工作项和阻塞见[路线验收](route-validation.md)。送印侧优先用现有 `app/connect-printer.cs` 的 `IAccessible` 路线，复现重选设备后供料映射清空，核对实际候选材质和发送按钮状态。先用正确装料的短样件验证准备步骤，再按[实机验收](field-validation.md)取得同一任务的开印证据。把官方强制确认、普通界面操作和设备回执分别记录。 [P7 实测](connect-ui-validation.md)
 
-官方路线的注册探测、交接请求、客户端收到文件、实体机开始打印是独立的步骤。工作台可以证实本地切片以及是否发出导入请求。实际导入窗口由 Connect 显示。实体设备在线、已开印和已完工不从 Connect 导入入口推断。
+监控侧对 A1/P1 和 X2D/H2D 代表固件分别验证遥测及相机，记录版本、云模式、实际可用字段和首个失败点。
 
-## 代码入口
-
-- `public/app.js` 负责导入、模型绑定、选机和任务显示。
-- `app/server.mjs` 负责配置、Windows 导入入口预检、本地任务去重和切片下载。
-- `app/studio-slicer.mjs`、`app/compare-settings.mjs` 负责 CLI 切片和产物核对。
-- `app/jobs.mjs`、`app/send-channel.mjs` 负责异步执行和交接状态。
-- `app/bambuddy.mjs` 是显式配置的替代通道。本轮首测保持 Connect，切换通道和设备网络模式属于独立决策。
-
-## 下一次操作
-
-按 [首测步骤](quickstart.md) 对一台空闲打印机提交一份匹配的短时单盘 3MF。记录切片结果、Connect 导入文件名、实际接收的实体设备及开印情况。界面还未确认上一单时，检查 Connect 中的导入状态并沿用原任务的切片文件。根据[现场验收表](field-validation.md)回填证据。
-
-运行 `npm.cmd run check` 和 `npm.cmd test`。自动化测试通过与实机打印通过分别记录。访问码、序列号、内网地址、API 密钥和私人模型保持在现场。
+QQ 和外部 Harness 留到后续。开发运行 `npm.cmd run check` 和 `npm.cmd test`。

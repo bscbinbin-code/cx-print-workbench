@@ -50,6 +50,7 @@ function redactArgument(value, workspace) {
 }
 
 function channelLabel(channel) {
+  if (channel === 'ha-bambulab') return 'ha-bambulab 局域网';
   if (channel === 'connect') return 'Connect';
   if (channel === 'bambuddy') return 'Bambuddy 局域网';
   return '未配置';
@@ -222,6 +223,12 @@ export async function runSend({ workspace, printerId, env = process.env, openImp
     draft.firstFailure = '读取产物';
     draft.dispatchStatus = '失败';
     draft.printer = '尚未开印。上次切片产物已缺失。';
+    return finish(workspace, draft, 1);
+  }
+  if (channel === 'ha-bambulab') {
+    draft.firstFailure = '缺少网页任务绑定';
+    draft.dispatchStatus = '未发单';
+    draft.printer = '请从模型卡片使用已绑定的设备、源文件与盘号提交 HA 打印任务。';
     return finish(workspace, draft, 1);
   }
   if (channel === 'unconfigured') {

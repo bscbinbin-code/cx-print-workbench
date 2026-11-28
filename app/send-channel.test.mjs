@@ -51,12 +51,49 @@ test('the default channel is Connect and does not call Bambuddy or the demo time
     });
     assert.equal(bambuddyCalls, 0);
     assert.equal(sent.status, 'handed_to_connect');
+    assert.equal(sent.importName, name);
+    assert.equal(sent.selection, 'not-requested');
     assert.notEqual(sent.status, 'printing');
     assert.notEqual(sent.status, 'completed');
     assert.equal(opened[0], connectImportUrl(filePath, name));
     assert.equal(opened[0], 'bambu-connect://import-file?path=' + encodeURIComponent(path.resolve(filePath))
       + '&name=' + encodeURIComponent(name) + '&version=1.0.0');
     assert.match(sent.message, /尚未确认开印/);
+    const ambiguous = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '同名设备',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => 'ambiguous',
+    });
+    assert.equal(ambiguous.status, 'handed_to_connect');
+    assert.equal(ambiguous.selection, 'ambiguous');
+    assert.match(ambiguous.message, /多台设备名为「同名设备」/);
+    const wrongPreview = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      jobId: 'fixture-1',
+      printerName: '目标设备',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => 'preview-file-unconfirmed',
+    });
+    assert.equal(wrongPreview.status, 'handed_to_connect');
+    assert.equal(wrongPreview.selection, 'preview-file-unconfirmed');
+    assert.match(wrongPreview.importName, /\[fixture-1\]\.gcode\.3mf$/);
+    assert.match(wrongPreview.message, /预览未返回本次文件名/);
+    const unavailable = await sendSlicedFile({
+      channel: 'connect',
+      filePath,
+      name,
+      printerName: '目标设备',
+      openImpl: async () => {},
+      selectPrinterImpl: async () => { throw new Error('selector did not respond'); },
+    });
+    assert.equal(unavailable.status, 'handed_to_connect');
+    assert.equal(unavailable.selection, 'unavailable');
+    assert.match(unavailable.message, /未能确认自动选中「目标设备」/);
     const missing = await sendSlicedFile({
       channel: 'connect',
       filePath: path.join(dir, 'missing.gcode.3mf'),
@@ -86,12 +123,13 @@ test('Connect handoff stays out of printing and completed', async () => {
     await writeFile(store.originalPath('file-1'), printable);
     store.update((state) => {
       state.jobs.push({
-        id: 'job-1', fileId: 'file-1', fileName: name, printerId: 'p', plate: 1,
+        id: 'job-1', fileId: 'file-1', fileName: name, printerId: 'p', printerName: '试验设备二号', plate: 1,
         state: 'queued', progress: null, message: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       });
     });
     const opened = [];
     const sentPaths = [];
+    const selections = [];
     let polls = 0;
     const runner = createJobRunner({
       store,
@@ -103,7 +141,13 @@ test('Connect handoff stays out of printing and completed', async () => {
             channel: 'connect',
             filePath: input.path,
             name: input.name,
+            jobId: input.jobId,
+            printerName: input.printerName,
             openImpl: async (url) => { opened.push(url); },
+            selectPrinterImpl: async (target) => {
+              selections.push(target);
+              return 'selected';
+            },
           });
         },
       },
@@ -119,9 +163,26 @@ test('Connect handoff stays out of printing and completed', async () => {
     assert.notEqual(job.state, 'completed');
     assert.equal(job.progress, null);
     assert.match(job.message, /尚未确认开印/);
-    assert.equal(opened[0].includes(encodeURIComponent('支架 #1.gcode.3mf')), true);
-    assert.equal(sentPaths[0].endsWith(path.join('slices', 'job-1', 'sliced.gcode.3mf')), true);
+    assert.match(job.message, /Connect 已选中「试验设备二号」/);
+    assert.equal(opened[0], connectImportUrl(sentPaths[0], '支架 #1 [job-1].gcode.3mf'));
+    assert.equal(sentPaths[0].endsWith(path.join('slices', 'job-1', 'cx-job-1.gcode.3mf')), true);
+    assert.deepEqual(selections, [{
+      printerName: '试验设备二号',
+      fileName: '支架 #1 [job-1].gcode.3mf',
+      filePath: path.resolve(sentPaths[0]),
+    }]);
     assert.equal(polls, 0);
+    const observedAt = new Date(Date.parse(job.handedOffAt) + 1000).toISOString();
+    runner.observe('other-printer', { online: true, observedAt, status: 'running', file: job.sliceFilename });
+    runner.observe('p', { online: true, observedAt, status: 'running', file: 'different-job.gcode.3mf' });
+    assert.equal(store.get().jobs[0].state, 'handed_to_connect');
+    runner.observe('p', { online: true, observedAt, status: 'running', file: job.sliceFilename, taskId: 'task-from-printer', progress: 28 });
+    assert.equal(store.get().jobs[0].state, 'printing');
+    assert.equal(store.get().jobs[0].progress, 28);
+    runner.observe('p', { online: true, observedAt, status: 'finish', file: job.sliceFilename, taskId: 'another-task' });
+    assert.equal(store.get().jobs[0].state, 'printing');
+    runner.observe('p', { online: true, observedAt, status: 'finish', taskId: 'task-from-printer' });
+    assert.equal(store.get().jobs[0].state, 'completed');
     const blocked = [];
     const failing = createJobRunner({
       store,
@@ -146,6 +207,7 @@ test('Connect handoff stays out of printing and completed', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
 
 test('Bambuddy sends only when selected and does not retry an unclear receipt', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'cx-lan-'));

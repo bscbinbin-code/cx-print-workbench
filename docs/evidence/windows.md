@@ -19,4 +19,4 @@
 
 旧版预检脚本现位于 [legacy/desktop-loop](../../legacy/desktop-loop/scripts/preflight.ps1)。当时以 `-Installer` 指向上述安装包，退出码 0。
 
-待验收项见[交接页](../dispatch.md)。
+待验收项见[需求与实测进度](../../PROJECT_CONTEXT.md)。

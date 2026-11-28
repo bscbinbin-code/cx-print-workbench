@@ -1,12 +1,14 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createBambuddy } from './bambuddy.mjs';
 
 const CONNECT_MESSAGE = 'Windows 已发出导入请求，尚未确认开印。请在 Connect 确认是否弹出本次文件，再核对打印机和盘号。如果没有弹窗，可下载切片后在 Connect 手动打开。';
 const execFileAsync = promisify(execFile);
 const CONNECT_HANDLER = 'HKEY_CLASSES_ROOT\\bambu-connect\\shell\\open\\command';
+const CONNECT_SELECTOR = fileURLToPath(new URL('./connect-printer.cs', import.meta.url));
 
 export async function checkConnectReadiness() {
   if (process.platform !== 'win32') {
@@ -14,7 +16,7 @@ export async function checkConnectReadiness() {
   }
   try {
     await execFileAsync('reg.exe', ['query', CONNECT_HANDLER, '/ve'], { windowsHide: true, timeout: 3000 });
-    return { ready: true, message: 'Connect 导入入口已注册。实体打印机的实时状态由 Connect 显示。' };
+    return { ready: true, message: 'Connect 导入入口已注册。请在 Connect 完成最终发送确认。' };
   } catch {
     return { ready: false, message: '未检测到可用的 Bambu Connect 导入入口。请安装或打开 Bambu Connect，刷新页面后再提交。' };
   }
@@ -25,6 +27,7 @@ export function selectedChannel(env = process.env) {
   if (raw === undefined) return 'connect';
   const value = String(raw).trim().toLowerCase();
   if (value === '') return 'unconfigured';
+  if (value === 'ha-bambulab') return value;
   if (value === 'connect' || value === 'bambu-connect') return 'connect';
   if (value === 'bambuddy' || value === 'lan') return 'bambuddy';
   return 'unconfigured';
@@ -40,9 +43,12 @@ export async function sendSlicedFile({
   channel,
   filePath,
   name,
+  jobId,
   printerId,
+  printerName,
   plate,
   openImpl = openConnectUrl,
+  selectPrinterImpl = selectConnectPrinter,
   bambuddy,
   env = process.env,
 }) {
@@ -60,20 +66,34 @@ export async function sendSlicedFile({
   }
   const fileName = typeof name === 'string' && name.trim() ? name.trim() : path.basename(filePath);
   if (channel === 'connect') {
-    const url = connectImportUrl(filePath, fileName);
+    // Give repeated imports of the same model distinct labels in Connect's preview.
+    const importName = jobId && printerName
+      ? fileName.replace(/(?:\.gcode)?\.3mf$/i, '') + ' [' + jobId.slice(0, 13) + '].gcode.3mf'
+      : fileName;
+    const url = connectImportUrl(filePath, importName);
     try {
       await openImpl(url);
     } catch (error) {
       if (error.statusCode !== 503) throw error;
       return { ok: false, status: 'failed', label: '无法打开 Bambu Connect', opened: false, message: error.message };
     }
+    const selection = printerName
+      ? await readConnectSelection({
+        printerName,
+        filePath: path.resolve(filePath),
+        fileName: importName,
+        selectPrinterImpl,
+      })
+      : 'not-requested';
     return {
       ok: true,
       status: 'handed_to_connect',
       label: '已请求 Bambu Connect 导入',
       opened: true,
       link: url,
-      message: CONNECT_MESSAGE,
+      importName,
+      selection,
+      message: connectSelectionMessage(selection, printerName),
     };
   }
   const client = bambuddy ?? (env.BAMBUDDY_URL
@@ -125,6 +145,100 @@ export async function sendSlicedFile({
       message: error.message || '局域网发单失败。',
     };
   }
+}
+
+const selectionReasons = {
+  'window-unavailable': '未找到 Connect 主窗口',
+  'import-dialog-unavailable': '未找到文件导入窗口',
+  'import-file-unconfirmed': '导入窗口未返回本次文件路径',
+  'import-button-unavailable': '导入按钮不可用',
+  'preview-file-unconfirmed': '预览未返回本次文件名',
+  'preview-unavailable': '预览中的打印按钮不可用',
+  'send-dialog-unavailable': '未找到发送窗口',
+  'dropdown-unavailable': '发送窗口的设备选择控件不可用',
+  'menu-unavailable': '未找到可核对的设备菜单',
+  'device-unavailable': '设备菜单中未找到可选择的目标机',
+  'selection-unconfirmed': '发送窗口未读回目标机',
+  unavailable: '设备预选助手不可用',
+};
+
+const preparedSendReasons = {
+  'send-button-unconfirmed': '未能唯一识别本次发送窗口的「发送」按钮。',
+  'send-button-disabled': 'Connect 的「发送」按钮不可用。请检查目标机、实际装料和供料映射。',
+  'send-action-unavailable': 'Connect 没有向 Windows 暴露可调用的「发送」操作。',
+};
+
+export async function inspectOrSendPreparedConnect({ fileName, printerName, confirmed = false }) {
+  if (!fileName || !printerName) return { status: 'blocked', message: '缺少 Connect 的任务文件名或目标机。' };
+  let result;
+  try {
+    result = await runConnectHelper(
+      '[CxPrint.ConnectPrinter]::SendPrepared($env:CXPRINT_CONNECT_NAME, $env:CXPRINT_CONNECT_PRINTER, ($env:CXPRINT_CONNECT_CONFIRMED -eq "1"))',
+      { fileName, printerName, confirmed },
+    );
+  } catch {
+    result = confirmed ? 'uncertain' : 'unavailable';
+  }
+  if (result === 'ready') return { status: 'ready', message: '已核对当前文件、目标机和可用的「发送」按钮。' };
+  if (confirmed && result === 'clicked') {
+    return { status: 'clicked', message: '脚本已触发 Connect「发送」，发送窗口已关闭，等待目标机确认开印。' };
+  }
+  if (confirmed && result === 'uncertain') {
+    return { status: 'uncertain', message: '无法确认 Connect 点击后的结果。请查看目标机和 Connect，避免重复发送。' };
+  }
+  const reason = preparedSendReasons[result] ?? selectionReasons[result];
+  return { status: 'blocked', message: reason || '无法核对当前 Connect 发送窗口。' };
+}
+
+async function readConnectSelection({ printerName, filePath, fileName, selectPrinterImpl }) {
+  try {
+    const result = await selectPrinterImpl({ printerName, filePath, fileName });
+    if (result === 'selected' || result === 'ambiguous' || Object.hasOwn(selectionReasons, result)) return result;
+  } catch {
+    return 'unavailable';
+  }
+  return 'unavailable';
+}
+
+function connectSelectionMessage(result, printerName) {
+  if (result === 'not-requested') return CONNECT_MESSAGE;
+  const target = '「' + printerName + '」';
+  if (result === 'selected') {
+    return 'Connect 已选中' + target + '。请核对文件、打印盘和耗材后，在 Connect 确认发送。尚未确认开印。';
+  }
+  if (result === 'ambiguous') {
+    return 'Connect 中有多台设备名为' + target + '。请在客户端核对实体机后再发送。';
+  }
+  return '已请求 Connect 导入，但未能确认自动选中' + target
+    + '（' + selectionReasons[result] + '）。请在本次文件的发送窗口核对设备、打印盘和耗材后确认发送。';
+}
+
+function selectConnectPrinter(input) {
+  return runConnectHelper(
+    '[CxPrint.ConnectPrinter]::Select($env:CXPRINT_CONNECT_FILE, $env:CXPRINT_CONNECT_NAME, $env:CXPRINT_CONNECT_PRINTER)', input,
+  );
+}
+
+async function runConnectHelper(command, { printerName, filePath = '', fileName, confirmed = false }) {
+  if (process.platform !== 'win32' || process.env.CXPRINT_OPEN_LOG) return 'unavailable';
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -Path $env:CXPRINT_CONNECT_SELECTOR -ReferencedAssemblies Accessibility, System.Core',
+    command,
+  ].join('\n');
+  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-MTA', '-Command', script], {
+    env: {
+      ...process.env,
+      CXPRINT_CONNECT_SELECTOR: CONNECT_SELECTOR,
+      CXPRINT_CONNECT_FILE: filePath,
+      CXPRINT_CONNECT_NAME: fileName,
+      CXPRINT_CONNECT_PRINTER: printerName,
+      CXPRINT_CONNECT_CONFIRMED: confirmed ? '1' : '0',
+    },
+    timeout: 45000,
+    windowsHide: true,
+  });
+  return stdout.trim();
 }
 
 export function openConnectUrl(url) {

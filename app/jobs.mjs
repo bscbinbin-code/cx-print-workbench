@@ -1,8 +1,11 @@
+import { writeFile } from 'node:fs/promises';
 import { compareProjectSettings } from './compare-settings.mjs';
 
 const ACTIVE = new Set(['queued', 'slicing', 'handing_off', 'uploading', 'waiting_for_start', 'printing', 'paused', 'unknown']);
 const FINAL = new Set(['completed', 'failed', 'cancelled']);
 const RECHECK_AFTER_ETA = 5 * 60 * 1000;
+
+export const connectTrackingFilename = id => 'cx-' + id + '.gcode.3mf';
 
 export const isActiveJob = (job) => ACTIVE.has(job.state);
 
@@ -10,7 +13,7 @@ export function problem(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-export function createJobRunner({ store, device, dispatch = null, pollMs, mode, channel = mode, sliceFile }) {
+export function createJobRunner({ store, device, dispatch = null, pollMs, mode, channel = mode, sliceFile, capture }) {
   const inflight = new Set();
   const nextPoll = new Map();
   const now = () => new Date().toISOString();
@@ -24,7 +27,12 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
   }
 
   function resume() {
-    const interrupted = store.get().jobs.filter((job) => isActiveJob(job) && !job.upstreamId);
+    for (const job of store.get().jobs) {
+      if (job.upstreamId && isActiveJob(job) && (job.channel ?? 'bambuddy') !== channel) {
+        change(job.id, { state: 'unknown', message: '历史通道任务，请到原客户端核对执行结果。' });
+      }
+    }
+    const interrupted = store.get().jobs.filter((job) => isActiveJob(job) && !job.upstreamId && !job.handedOffAt);
     for (const job of interrupted) {
       if (job.state === 'unknown') continue;
       const attempted = job.state === 'uploading' || job.state === 'handing_off';
@@ -33,7 +41,7 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
         message: attempted
           ? channel === 'connect'
             ? '提交期间服务停止。请先在 Bambu Connect 确认是否已经导入该文件。尚未确认开印，不要重复发送。'
-            : '提交期间服务停止，请先在 Bambuddy 确认这台打印机的队列和设备状态。'
+            : '提交期间服务停止，请核对此打印机的文件和设备任务。'
           : '后台处理在开印前中断。可以重新确认并提交。',
       });
     }
@@ -52,7 +60,7 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
       }
       change(job.id, { state: 'slicing', message: '正在用原始 3MF 里的参数调用 Bambu Studio。' });
       const inputPath = store.originalPath(job.fileId);
-      const outputName = 'sliced.gcode.3mf';
+      const outputName = channel === 'connect' ? connectTrackingFilename(job.id) : 'sliced.gcode.3mf';
       const sliced = await sliceFile({
         inputPath,
         plate: job.plate,
@@ -68,6 +76,7 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
         compared = compareProjectSettings(inputPath, sliced.outputPath, {
           plate: job.plate,
           expectSliceOutput: true,
+          includeMaterials: channel === 'ha-bambulab',
         });
       } catch (error) {
         change(job.id, { state: 'failed', message: '切片结果无法核对，没有发单。' + (error.message || '') });
@@ -80,31 +89,39 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
       change(job.id, {
         state: channel === 'connect' ? 'handing_off' : 'uploading',
         sliceVerified: true,
-        message: channel === 'connect' ? '切片已核对，正在打开 Bambu Connect。' : '切片已核对，正在把文件送入局域网队列。',
+        sliceFilename: outputName,
+        message: channel === 'connect' ? '切片已核对，正在打开 Bambu Connect。' : '切片已核对，正在向所选打印机传输文件。',
       });
       sending = true;
       const result = await dispatch.send({
+        jobId: job.id,
         path: sliced.outputPath,
+        fileId: job.fileId,
+        materials: compared.materials,
         name: slicedName(job.fileName),
         printerId: job.printerId,
+        printerName: job.printerName,
         plate: job.plate,
       });
       const status = result?.status || result?.outcome;
       if (status === 'handed_to_connect') {
         change(job.id, {
           state: 'handed_to_connect',
+          handoffName: result.importName ?? null,
+          handoffSelection: result.selection ?? null,
+          handedOffAt: now(),
           progress: null,
           etaSeconds: null,
           message: result.message || '已交给 Bambu Connect。尚未确认开印。',
         });
         return;
       }
-      if (status === 'queued' && result.upstreamId) {
+      if ((status === 'queued' || status === 'unknown') && result.upstreamId) {
         change(job.id, {
           upstreamId: String(result.upstreamId),
           upstreamFileId: result.fileId ? String(result.fileId) : undefined,
           upstreamPlate: result.plate ?? job.plate,
-          state: 'waiting_for_start',
+          state: status === 'unknown' ? 'unknown' : 'waiting_for_start',
           message: result.message || '已进入局域网队列，等待打印机确认开印。',
         });
         return;
@@ -145,7 +162,20 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
       if (!expectedAt && actualStartedAt && eta !== null) {
         expectedAt = new Date(Date.parse(actualStartedAt) + eta * 1000).toISOString();
       }
+      let photo = {};
+      if (status.state === 'completed' && channel === 'ha-bambulab' && capture) {
+        try {
+          const frame = await capture(job.printerId);
+          if (frame) {
+            await writeFile(store.photoPath(job.id), frame.bytes);
+            photo = { photoType: frame.type };
+          } else photo = { photoUnavailable: true };
+        } catch {
+          photo = { photoUnavailable: true };
+        }
+      }
       change(job.id, {
+        ...photo,
         state: status.state,
         progress: status.progress ?? job.progress,
         etaSeconds: eta,
@@ -166,18 +196,64 @@ export function createJobRunner({ store, device, dispatch = null, pollMs, mode, 
     }
   }
 
+  function observe(printerId, detail) {
+    if (channel !== 'connect') return;
+    const when = Date.parse(detail.observedAt);
+    if (!Number.isFinite(when)) return;
+    const job = store.get().jobs.find(item => {
+      if (item.printerId !== printerId || !item.handedOffAt || FINAL.has(item.state)) return false;
+      if (when < Date.parse(item.handedOffAt)) return false;
+      if (!detail.online) return item.state === 'printing' || item.state === 'paused';
+      if (item.deviceTaskId && detail.taskId) return item.deviceTaskId === detail.taskId;
+      const names = [item.handoffName, item.sliceFilename].filter(Boolean).map(printName);
+      return [detail.taskName, detail.file].filter(Boolean).some(name => names.includes(printName(name)));
+    });
+    if (!job) return;
+    if (!detail.online) {
+      change(job.id, { state: 'unknown', message: '设备状态暂时不可用，当前任务待确认。' });
+      return;
+    }
+    const state = { running: 'printing', pause: 'paused', finish: 'completed', failed: 'failed', cancelled: 'cancelled' }[detail.status];
+    if (!state || (FINAL.has(state) && !job.startedAt)) return;
+    const startedAt = job.startedAt ?? detail.observedAt;
+    const eta = remainingSeconds(detail.remainingSeconds);
+    const expectedAt = eta !== null ? new Date(when + eta * 1000).toISOString() : job.expectedAt;
+    const patch = {
+      state, startedAt, expectedAt, deviceTaskId: job.deviceTaskId ?? detail.taskId,
+      progress: detail.progress ?? job.progress, etaSeconds: eta, message: jobMessage(state),
+    };
+    if (Object.entries(patch).some(([key, value]) => job[key] !== value)) change(job.id, patch);
+    if (state === 'completed' && capture) {
+      void (async () => {
+        try {
+          const frame = await capture(printerId);
+          if (!frame) return void change(job.id, { photoUnavailable: true });
+          await writeFile(store.photoPath(job.id), frame.bytes);
+          change(job.id, { photoType: frame.type, photoCapturedAt: frame.capturedAt });
+        } catch {
+          change(job.id, { photoUnavailable: true });
+        }
+      })();
+    }
+  }
+
   return {
+    observe,
     start() {
       resume();
       const timer = setInterval(() => {
         for (const job of store.get().jobs) {
-          if (job.upstreamId && isActiveJob(job)) void refresh(job);
+          if ((job.channel ?? 'bambuddy') === channel && job.upstreamId && isActiveJob(job)) void refresh(job);
         }
       }, pollMs);
       timer.unref();
     },
     run,
   };
+}
+
+function printName(value) {
+  return value.split(/[\\/]/).at(-1).toLowerCase().replace(/(?:\.gcode)?\.3mf$/, '');
 }
 
 function slicedName(fileName) {
