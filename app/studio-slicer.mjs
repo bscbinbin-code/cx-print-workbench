@@ -100,7 +100,7 @@ export async function sliceWithStudio({
     stdout,
     stderr,
     outputPath: ok ? outputPath : null,
-    resultJson: ok ? resultJson : null,
+    resultJson,
   };
 }
 
@@ -123,7 +123,7 @@ export function createStudioSlice(executable) {
     if (result.ok) return { ok: true, outputPath: result.outputPath };
     const detail = result.timedOut
       ? '切片超时'
-      : clip(result.stderr) || result.spawnError || ('退出码 ' + result.exitCode);
+      : clip(result.stderr) || clip(result.resultJson?.error_string) || result.spawnError || ('退出码 ' + result.exitCode);
     return { ok: false, message: '切片失败，没有发单。' + detail };
   };
 }

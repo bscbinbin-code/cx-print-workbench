@@ -202,6 +202,34 @@ URL.revokeObjectURL = (url) => revoked.push(url);
 
 const ui = await import('../public/app.js');
 
+test('failed import retries in the saved collection and stops on an uncertain upload', async t => {
+  t.after(() => { globalThis.fetch = nativeFetch; });
+  let collections = 0;
+  let uploads = 0;
+  globalThis.fetch = async (url) => {
+    if (url === '/api/models') {
+      collections += 1;
+      return { ok: true, status: 201, json: async () => ({ id: 'saved-model' }) };
+    }
+    if (url.includes('/files?')) {
+      uploads += 1;
+      if (uploads === 2) throw new Error('connection lost');
+      return { ok: false, status: 400, json: async () => ({ error: 'invalid file' }) };
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+  ui.openImport();
+  const body = byId.get('dialog-body');
+  body.querySelectorAll('input').find(input => input.type === 'file').files = [new File(['bad'], 'bad.3mf')];
+  const submit = body.querySelector('form').listeners.get('submit')[0];
+  await submit({ preventDefault() {} });
+  await submit({ preventDefault() {} });
+  await submit({ preventDefault() {} });
+  assert.equal(collections, 1);
+  assert.equal(uploads, 2);
+  assert.match(byId.get('dialog-error').textContent, /尚未确认/);
+});
+
 test('buildPrinterPayload rejects partial LAN credentials and handles clearLan cleanly', () => {
   assert.throws(() => ui.buildPrinterPayload({
     name: 'X2DOOM', model: 'X2D', connectMode: true, lanConfigured: false,
@@ -358,6 +386,31 @@ test('openPrinter clearLanRequested resets if user types a new IP and ignores st
   assert.doesNotMatch(byId.get('dialog-body').textContent, /Late/);
 });
 
+test('editing a printer rejects a discovered device with a different name', async () => {
+  ui.__setTestState({ dashboard: { channel: 'connect', printers: [{ id: 'p1', name: 'Printer A', model: 'P1S', lanConfigured: true }], models: [], jobs: [] } });
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ devices: [{ name: 'Printer B', model: 'P1S', host: '192.0.2.20', serial: 'SERIALB1' }] }) });
+  ui.openPrinter('p1');
+  const body = byId.get('dialog-body');
+  await body.querySelectorAll('button').find(button => button.textContent.includes('扫描局域网设备')).listeners.get('click')[0]();
+  await body.querySelectorAll('button').find(button => button.textContent.includes('Printer B')).listeners.get('click')[0]();
+  assert.match(body.textContent, /名称与当前打印机不一致/);
+  assert.equal(body.querySelectorAll('input')[3].value, '');
+});
+
+test('editing an unbound printer blocks ambiguous same-name discovery', async () => {
+  ui.__setTestState({ dashboard: { channel: 'connect', printers: [{ id: 'p1', name: 'Printer', model: 'P1S', lanConfigured: false }], models: [], jobs: [] } });
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ devices: [
+    { name: 'Printer', model: 'P1S', host: '192.0.2.20', serial: 'SERIALA1' },
+    { name: 'Printer', model: 'P1S', host: '192.0.2.21', serial: 'SERIALB1' },
+  ] }) });
+  ui.openPrinter('p1');
+  const body = byId.get('dialog-body');
+  await body.querySelectorAll('button').find(button => button.textContent.includes('扫描局域网设备')).listeners.get('click')[0]();
+  await body.querySelectorAll('button').find(button => button.textContent.includes('192.0.2.20')).listeners.get('click')[0]();
+  assert.match(body.textContent, /多台同名设备/);
+  assert.equal(body.querySelectorAll('input')[3].value, '');
+});
+
 test('reload drops out-of-order stale responses using reloadSequence', async () => {
   let resolveSlow;
   let call = 0;
@@ -456,6 +509,38 @@ test('openPrint blocks mismatched and unconfigured printers', () => {
   assert.equal(radios[1].disabled, true);
   assert.match(byId.get('dialog-body').textContent, /尚未检测到设备在线/);
   assert.match(byId.get('dialog-body').textContent, /装料不匹配：切片需要 PLA/);
+});
+
+test('changing plates never redirects the confirmed job to another printer', async () => {
+  const file = { id: 'f1', name: 'two.3mf', embeddedModel: 'P1S', plates: [1, 2], hasProjectSettings: true,
+    plateMaterials: { 1: [{ type: 'PLA' }], 2: [{ type: 'PETG' }] } };
+  ui.__setTestState({
+    dashboard: { mode: 'live', channel: 'connect', printers: [
+      { id: 'b', name: 'B', model: 'P1S' }, { id: 'a', name: 'A', model: 'P1S' },
+    ], models: [{ id: 'm', name: 'Model', files: [file], mappings: [] }], jobs: [] },
+    telemetry: { details: {
+      a: { online: true, status: 'idle', trays: [{ label: 'A1', material: 'PLA', state: 'loaded' }] },
+      b: { online: true, status: 'idle', trays: [{ label: 'B1', material: 'PETG', state: 'loaded' }] },
+    } },
+  });
+  ui.openPrint('m');
+  const body = byId.get('dialog-body');
+  const checkbox = body.querySelectorAll('input').find(input => input.type === 'checkbox');
+  assert.equal(body.querySelectorAll('input').find(input => input.type === 'radio' && input.checked).value, 'a');
+  checkbox.checked = true;
+  const plate = body.querySelectorAll('select')[0];
+  plate.value = '2';
+  plate.listeners.get('change')[0]();
+  assert.equal(checkbox.checked, false);
+  assert.equal(body.querySelectorAll('input').some(input => input.type === 'radio' && input.checked), false);
+  let sent = false;
+  globalThis.fetch = async () => { sent = true; throw new Error('unexpected request'); };
+  await body.querySelectorAll('button').find(button => button.textContent.includes('开始切片')).listeners.get('click')[0]();
+  assert.equal(sent, false);
+  const radioB = body.querySelectorAll('input').find(input => input.type === 'radio' && input.value === 'b');
+  radioB.listeners.get('change')[0]();
+  assert.equal(checkbox.checked, false);
+  globalThis.fetch = nativeFetch;
 });
 
 test('printerCard renders ha-bambulab style dual nozzles, fans, stage, AMS spools and setup shortcut', () => {
@@ -691,6 +776,12 @@ test('UI dialogs communicate successfully with real loopback server for printer 
   const addedPrinter = ui.state.dashboard.printers.find(p => p.name === 'P1S-Real');
   assert.ok(addedPrinter, `Expected P1S-Real to be saved; dialogError=${byId.get('dialog-error').textContent}`);
   assert.equal(addedPrinter.lanConfigured, true);
+  const wrongSerial = await nativeFetch(new URL(`/api/printers/${addedPrinter.id}`, server.base), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'P1S-Real', model: 'P1S', ipAddress: '192.0.2.98', serialNumber: '01P00A000000098' }),
+  });
+  assert.equal(wrongSerial.status, 409);
 
   ui.openMapping(ui.state.dashboard.models[0], ui.state.dashboard.models[0].files[0]);
   const mBody = byId.get('dialog-body');

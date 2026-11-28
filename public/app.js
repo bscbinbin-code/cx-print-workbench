@@ -757,6 +757,14 @@ export function openPrinter(printerIdOrObj = null, options = {}) {
                   text: `${dev.name || dev.model || 'Bambu'} · ${dev.host || dev.ipAddress || ''} (${dev.serial || ''})`,
                   onClick: async () => {
                     clearLanRequested = false;
+                    if (isEditing && (!dev.name || dev.name.trim().toLowerCase() !== existing.name.trim().toLowerCase())) {
+                      discoveryBox.replaceChildren(el('span', { className: 'error-text', text: '扫描设备名称与当前打印机不一致，请核对实体机和 Connect 名称。' }));
+                      return;
+                    }
+                    if (isEditing && !existing.lanConfigured && devices.filter(item => item.name?.trim().toLowerCase() === dev.name.trim().toLowerCase()).length > 1) {
+                      discoveryBox.replaceChildren(el('span', { className: 'error-text', text: '扫描到多台同名设备，请先区分实体机名称。' }));
+                      return;
+                    }
                     if (!isEditing && dev.name && dev.model) {
                       const matches = (state.dashboard.printers ?? []).filter(printer =>
                         printer.name.trim().toLowerCase() === dev.name.trim().toLowerCase());
@@ -990,8 +998,8 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
             const ready = available(printer);
             const blocked = !ready || modelMismatch || evalRes.status === 'mismatch';
             if (sameId(printer.id, selectedPrinterId) && blocked) {
-              const fallback = printers.find((p) => available(p) && compatiblePrinter(selectedFile, p) && evaluatePrinterMaterials(selectedFile, selectedPlate, details[p.id]).status !== 'mismatch');
-              selectedPrinterId = fallback?.id || '';
+              selectedPrinterId = '';
+              bedConfirmedCheck.checked = false;
             }
             const checked = sameId(printer.id, selectedPrinterId) && !blocked;
             const radio = el('input', {
@@ -1002,6 +1010,7 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
               disabled: blocked,
               onChange: () => {
                 selectedPrinterId = printer.id;
+                bedConfirmedCheck.checked = false;
                 manualOverrides.clear();
                 refreshView();
               },
@@ -1060,12 +1069,14 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
 
   fileSelect.addEventListener('change', () => {
     selectedFile = files.find((item) => sameId(item.id, fileSelect.value)) || files[0];
+    bedConfirmedCheck.checked = false;
     manualOverrides.clear();
     rebuildPlateSelect();
     refreshView();
   });
   plateSelect.addEventListener('change', () => {
     selectedPlate = Number(plateSelect.value);
+    bedConfirmedCheck.checked = false;
     manualOverrides.clear();
     refreshView();
   });
@@ -1127,6 +1138,8 @@ export function openPrint(modelOrId, preferredFileId = null, initialPlate = null
 export function openImport() {
   const nameInput = el('input', { type: 'text', className: 'input', placeholder: '选填：留空将自动使用 3MF 文件名' });
   const fileInput = el('input', { type: 'file', accept: '.3mf', className: 'input' });
+  let created = null;
+  let uploadUncertain = false;
   fileInput.addEventListener('change', () => {
     const chosen = fileInput.files?.[0];
     if (chosen && !nameInput.value.trim()) {
@@ -1143,14 +1156,20 @@ export function openImport() {
         const chosen = fileInput.files?.[0];
         const modelName = nameInput.value.trim() || chosen?.name?.replace(/\.3mf$/i, '') || '';
         if (!modelName) return showDialogError('请填写模型名称或选择一个 .3mf 文件。');
-        let created = null;
+        if (uploadUncertain) return showDialogError('上传结果尚未确认，请刷新后在已保存的模型集合中核对文件。');
         try {
-          created = await api('/api/models', { method: 'POST', body: { name: modelName } });
+          if (!created) {
+            created = await api('/api/models', { method: 'POST', body: { name: modelName } });
+            nameInput.disabled = true;
+          }
           if (chosen) {
             const uploaded = await api(`/api/models/${encodeURIComponent(created.id)}/files?name=${encodeURIComponent(chosen.name)}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/octet-stream' },
               body: chosen,
+            }).catch((error) => {
+              if (!error.status || error.status >= 500) uploadUncertain = true;
+              throw error;
             });
             closeDialog();
             if (uploaded?.hasProjectSettings === false) {

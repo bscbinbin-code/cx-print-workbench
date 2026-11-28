@@ -167,9 +167,11 @@ const server = http.createServer(async (request, response) => {
       throw problem(403, '请从本机应用页面执行此操作。');
     }
     const path = url.pathname;
-    const imageRoute = /^\/api\/printer-images\/([\w-]+)$/.exec(path);
+    const imageRoute = /^\/api\/printer-images\/([^/]+)$/.exec(path);
     if (method === 'GET' && imageRoute) {
-      const model = knownModel(imageRoute[1]);
+      let imageModel;
+      try { imageModel = decodeURIComponent(imageRoute[1]); } catch { throw problem(400, '机型名称无效。'); }
+      const model = knownModel(imageModel);
       const filenames = {
         X1: 'X1', X1C: 'X1 Carbon', X1E: 'X1E', X2D: 'X2D', P1P: 'P1P', P1S: 'P1S',
         P2S: 'P2S', A1: 'A1', A1MINI: 'A1 mini', A2L: 'A2L',
@@ -700,6 +702,9 @@ function createConnectPrinters(store) {
       let nextLan = null;
       if (input.lan) {
         const existingTarget = id ? targets[id] : null;
+        if (existingTarget && input.lan.serial && input.lan.serial.toUpperCase() !== existingTarget.serial.toUpperCase()) {
+          throw problem(409, '扫描设备的序列号与已绑定的打印机不一致，请核对实体机。');
+        }
         const host = input.lan.host ?? existingTarget?.host;
         const serial = input.lan.serial ?? existingTarget?.serial;
         const accessCode = input.lan.accessCode ?? existingTarget?.accessCode;

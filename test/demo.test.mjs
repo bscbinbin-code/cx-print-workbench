@@ -15,6 +15,24 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const serverFile = fileURLToPath(new URL('../app/server.mjs', import.meta.url));
 const forgedStates = new Set(['slicing', 'printing', 'completed']);
 
+test('printer image route accepts model names with spaces', async t => {
+  const storage = await mkdtempDisposable(join(tmpdir(), 'cx-image-'));
+  const servers = [];
+  t.after(async () => {
+    await Promise.all(servers.map(server => server.stop()));
+    await storage.remove();
+  });
+  const images = join(storage.path, 'resources', 'profiles', 'BBL');
+  await mkdir(images, { recursive: true });
+  await writeFile(join(images, 'Bambu Lab A1 mini_cover.png'), thumbnail);
+  const { base } = await startServer(join(storage.path, 'data'), servers, {
+    CXPRINT_SLICER: join(storage.path, 'bambu-studio.exe'),
+  });
+  const response = await fetch(`${base}/api/printer-images/${encodeURIComponent('A1 mini')}`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), thumbnail);
+});
+
 function childEnv(dataDir, extra = {}) {
   const env = {
     ...process.env,
@@ -288,6 +306,11 @@ test('default server stores original 3MF bytes without a demo device', async t =
   }), 201);
   assert.equal(printer.lanConfigured, true);
   assert.doesNotMatch(JSON.stringify(printer), /secret-code-88|01P00A000000088|192\.0\.2\.88/);
+  const duplicateSerial = await request(first.base, '/api/printers', 'POST', {
+    name: '另一台验收机', model: 'P1S', ipAddress: '192.0.2.89', serialNumber: '01P00A000000088', accessCode: 'other-code',
+  });
+  assert.match(expectStatus(duplicateSerial, 409).error, /序列号已绑定/);
+  assert.equal((await dashboard(first.base)).printers.length, 1);
   const notifications = expectStatus(await request(first.base, '/api/notifications?after=0'), 200);
   assert.deepEqual(notifications, { events: [] });
   const cleared = expectStatus(await request(first.base, `/api/printers/${printer.id}`, 'PATCH', {
